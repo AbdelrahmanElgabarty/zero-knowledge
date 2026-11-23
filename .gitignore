@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Environment / local config
+.env
+*.local
+
+# Secrets — never commit these
+*.key
+*.pem
+share_*.json
+founder_secret*
+*.secret
+
+# Logs (keep sample logs you intend to submit elsewhere, e.g. captures/)
+*.log
+
+# OS/editor cruft
+.DS_Store
+.vscode/
+.idea/

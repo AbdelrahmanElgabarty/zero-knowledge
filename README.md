@@ -1,0 +1,55 @@
+# Zero Knowledge — Treasury Project
+
+Cryptography course group project: a club treasury's secure channel, Shamir-shared vault key, and private spending vote, built across three milestones (M1–M3), each with a required attack demonstration. Deadline: **12 December 2026**.
+
+See `PLAN.md` for the full sprint schedule, role split, and module descriptions, and each `MEMBER_X.md` for your individual spec and checklist.
+
+## Team & roles
+
+| Person | Owns | Across the project |
+|---|---|---|
+| **A** | `server.py` | Cert/login verification (M1) → proof verification + Lagrange combine (M2) → vote tally (M3) |
+| **B** | `member.py` | Handshake/login/signing (M1) → share-check + decryption proof (M2) → ballot encryption (M3) |
+| **C** | `founder.py` + shared crypto core | Build core first (M1) → heaviest at M2 setup → idle M3, does the design sheet instead |
+| **D** | `mallory.py` + all 3 attacks | A1 (M1) → A5 (M2) → A7 bonus (M3); also owns this README |
+
+## Branching model
+
+- **`main`** — the submission branch. Protected. **Only the repo owner can merge into `main`**, and only once, near the deadline, after `develop` is fully tested and the deliverables checklist is complete.
+- **`develop`** — the actual working branch. Everyone branches off this, and PRs merge back into this, for the entire project.
+- **Feature branches**, one per person per milestone, named:
+  ```
+  feature/<letter>-<milestone>
+  ```
+  e.g. `feature/a-m1`, `feature/b-m2`, `feature/d-m3-attack`. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
+
+## Workflow
+
+1. Branch off the latest `develop`: `git checkout develop && git pull && git checkout -b feature/<letter>-<milestone>`
+2. Commit as you go. Don't squash your whole milestone into one commit — the submission requires commit history showing each member's work across the weeks.
+3. Open a PR into `develop` (never into `main` directly — `main` will reject it).
+4. At least one other teammate reviews before merging into `develop`, since two people's code (server/member) interoperate directly every sprint — a second pair of eyes catches wire-format drift before it becomes an integration bug.
+5. Only once `develop` passes a full milestone's "Show live" checklist does that sprint count as done.
+6. **Merging `develop` → `main` happens exactly once**, by the repo owner, during Sprint 4 (hardening), after the full rehearsal — not per-sprint.
+
+## Rules for agents working in this repo
+
+- Never push directly to `main`. If a push to `main` is rejected, that's branch protection working as intended — open a PR into `develop` instead.
+- Never force-push to `develop` or `main`.
+- Don't rename or restructure files already in the starter project — extend them in place.
+- `GROUP`, `H()`, and the canonical encoding live in the shared crypto core — don't redefine them locally in your own module.
+- Before opening a PR, run whatever test suite exists in `tests/` — don't rely on manual testing alone.
+
+## Repository structure
+
+See `PLAN.md` §4 for the full proposed layout and per-file ownership.
+
+## Setup
+
+```bash
+python3 -m venv venv
+source venv/bin/activate   # or venv\Scripts\activate on Windows
+pip install -r requirements.txt
+```
+
+Commands for running each program, milestone, and attack will be added here by **D** once each piece is working — this section is intentionally incomplete until then.
