@@ -19,13 +19,13 @@ See `PLAN.md` for the full sprint schedule, role split, and module descriptions,
 - **`develop`** — the actual working branch. Everyone branches off this, and PRs merge back into this, for the entire project.
 - **Feature branches**, one per person per milestone, named:
   ```
-  feature/<letter>-<milestone>
+  feature/<component>-<milestone>
   ```
-  e.g. `feature/a-m1`, `feature/b-m2`, `feature/d-m3-attack`. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
+  where `<component>` is the file/role you own (`server`, `member`, `founder`, `mallory`) — e.g. `feature/server-m1`, `feature/member-m2`, `feature/mallory-m3-attack`. Since each component maps to exactly one person for the whole project, the name identifies both the owner and the piece at a glance. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
 
 ## Workflow
 
-1. Branch off the latest `develop`: `git checkout develop && git pull && git checkout -b feature/<letter>-<milestone>`
+1. Branch off the latest `develop`: `git checkout develop && git pull && git checkout -b feature/<component>-<milestone>`
 2. Commit as you go. Don't squash your whole milestone into one commit — the submission requires commit history showing each member's work across the weeks.
 3. Open a PR into `develop` (never into `main` directly — `main` will reject it).
 4. At least one other teammate reviews before merging into `develop`, since two people's code (server/member) interoperate directly every sprint — a second pair of eyes catches wire-format drift before it becomes an integration bug.

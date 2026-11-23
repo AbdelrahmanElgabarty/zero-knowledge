@@ -75,7 +75,7 @@ zero-knowledge/
 └── requirements.txt
 ```
 
-Branching: one feature branch per owner (`feature/<letter>-<milestone>`, e.g. `feature/A-m1`), PR into `develop` at each sprint's build deadline so the commit history actually shows each member's work across the weeks, as required. `main` stays protected — only the repo owner merges into it, once, at the very end (see README's "Branching model"). Never target `main` directly.
+Branching: one feature branch per owner (`feature/<component>-<milestone>`, e.g. `feature/server-m1`), PR into `develop` at each sprint's build deadline so the commit history actually shows each member's work across the weeks, as required. `main` stays protected by convention (README's "Branching model") — only the repo owner merges into it, once, at the very end. Never target `main` directly.
 
 ## 5. Team roles
 
