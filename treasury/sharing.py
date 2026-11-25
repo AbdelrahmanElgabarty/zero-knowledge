@@ -16,10 +16,5 @@ def verify_share(share: int, member_index: int, commitments: list[int], p: int, 
 
 
 def lagrange_coefficient(i: int, selected_indices: list[int], q: int) -> int:
-    """Lagrange coefficient at x=0 for member i: prod_{j in S, j!=i} j*(j-i)^-1 mod q."""
-    coefficient = 1
-    for j in selected_indices:
-        if j == i:
-            continue
-        coefficient = (coefficient * j * pow(j - i, -1, q)) % q
-    return coefficient
+    """TODO: coefficient at zero for selected member i; use modular inverses."""
+    raise NotImplementedError

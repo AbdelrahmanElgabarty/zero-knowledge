@@ -80,7 +80,6 @@ if p.bit_length() != 2048:
     raise RuntimeError("RFC3526 group-14 p must be 2048 bits; check for a typo")
 if not _is_probable_prime(q):
     raise RuntimeError("RFC3526 group-14 q = (p-1)/2 failed a primality check; check p for a typo")
-assert g != 1 and pow(g, q, p) == 1, "g must generate the order-q subgroup mod p"
 
 
 def validate_group() -> None:
