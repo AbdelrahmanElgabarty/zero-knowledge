@@ -1,4 +1,26 @@
-# Treasury Project — Member B Brief: Member (`member.py`, all 3 milestones)
+# Treasury Project — Member B Brief: Member-side logic (all 3 milestones)
+
+## Real starter mapping (read this before anything below)
+
+The starter's modules are **shared files**, not split one-per-owner. Your functions
+live across several files that A and C also edit — coordinate at the function
+level, not the file level:
+
+| Spec item below | Real function, real file |
+|---|---|
+| Keypair + handshake client side | `treasury/channel.py` (`generate_p256_keypair`, `build_handshake_transcript`, `derive_directional_keys`) |
+| **`SecureChannel` class body** | **A owns this, not you.** Consume `encrypt`/`decrypt` from `member.py`; don't write your own — avoids two independent implementations fighting at merge. |
+| Registration | `register_login_secret()` in `treasury/login.py` |
+| Interactive login response | `make_interactive_response()` in `treasury/login.py` |
+| Non-interactive login response | `make_noninteractive_response()` in `treasury/login.py` — **currently a bare `raise NotImplementedError` stub with no real signature**, you define its real parameters |
+| Signed request | `sign_request()` in `treasury/requests.py` |
+| Share check | `verify_share()` in `treasury/sharing.py` |
+| Decryption share + proof | `make_decryption_share()` in `treasury/opening.py` |
+| Ballot encryption + sign | `encrypt_vote()`, `ballot_transcript()` in `treasury/voting.py` |
+| Entry point | `treasury/member.py` — currently a one-shot smoke-test (`network.send_and_receive`: connect → one message → done). **Replace with a persistent connection** that does the 3-message handshake then stays open for login + signed requests, same socket. |
+| RFC3526 `p`, `q`, `g` | **not in the starter** — C adds these; don't assume they exist yet. |
+
+`treasury/encoding.py` already has `canonical_json()` and `H(label, *values, q)` exactly per spec — nothing to redo there.
 
 ## Global rules (apply to this part too)
 

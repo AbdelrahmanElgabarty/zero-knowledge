@@ -37,32 +37,33 @@ Each milestone ships a deliberately weakened mode (`--weak <name>`) plus the sec
 
 ## 4. Repository structure
 
-We're extending the provided starter project, not designing a repo from scratch — the starter already has the common structure, length-prefixed JSON messaging, shared config, logging, and serialization/hashing helpers built in. **First task for whoever starts: extract the starter ZIP and run `ls -R` (or `tree`) on it, then map the modules below onto its real file names — don't rename or restructure what's already there.**
-
-Proposed mapping (adjust to match the real starter layout):
+We extended the provided starter project (not designed from scratch) — extracted and merged in. Its real layout does **not** match our original guess: protocol modules are shared files containing both sides' functions (member-side and server-side in the same file), not split one-file-per-owner. Real layout:
 
 ```
 zero-knowledge/
 ├── treasury/
-│   ├── config.py          # GROUP, p/q/g, t/n — set GROUP here before anything else  → C
-│   ├── crypto_core.py      # canonical encoding, H(), shared helpers                  → C, frozen first
-│   ├── certs.py             # certificate issue/verify                                → C
-│   ├── channel.py           # handshake, ECDH/HKDF, AES-GCM framing                   → A
-│   ├── login.py              # registration + both login modes                        → B
-│   ├── requests_.py           # signed request format + ledger                         → A
-│   ├── treasury_key.py         # Shamir sharing, commitments, vault                      → C (setup) / A+B (opening)
-│   ├── vote.py                  # ballot encryption, tally                                → A (server tally) / B (ballot encryption)
-│   ├── logging_utils.py          # shared log-line formatter (already likely in starter)
-│   └── serialization.py           # length-prefixed JSON framing (already likely in starter)
-├── founder.py                      # entry point                                            → C
-├── server.py                        # entry point                                           → A
-├── member.py                         # entry point, takes --name M1..M5                     → B
-├── mallory.py                         # entry point, takes --weak <name>                    → D
+│   ├── config.py          # GROUP, ports, t/n defaults, WEAKNESS_NAMES — no p/q/g yet, add it here or in a new group.py → C adds RFC3526 group
+│   ├── encoding.py         # canonical_json(), H(label,*values,q=) — DONE, matches spec exactly
+│   ├── certificates.py     # Certificate dataclass, create_certificate() [C/founder], verify_certificate() [A+B+D, everyone who checks a cert]
+│   ├── channel.py          # P-256 keypair, handshake transcript, HKDF derive, SecureChannel.encrypt/decrypt — shared by A (server side) and B (member side)
+│   ├── login.py            # register_login_secret/make_interactive_response/make_noninteractive_response [B] + verify_interactive_login [A] — verify_noninteractive_login is MISSING, must be added
+│   ├── requests.py         # request_transcript(), sign_request() [B], verify_request() [A]
+│   ├── sharing.py          # evaluate_polynomial/make_shares [C], verify_share [B], lagrange_coefficient [A]
+│   ├── opening.py          # make_decryption_share [B], verify_decryption_share/combine_decryption_shares [A]
+│   ├── voting.py           # encrypt_vote/ballot_transcript [B], verify_ballot [A]
+│   ├── network.py          # baseline one-shot TCP helpers (accept→one message→close) — A/B REPLACE this with a persistent per-connection loop for M1, don't just extend it
+│   ├── framing.py          # length-prefixed JSON framing — done
+│   ├── logging_utils.py    # shared log-line formatter — done
+│   ├── founder.py          # entry point (TODO body) → C
+│   ├── server.py           # entry point, currently baseline smoke-test only → A rewrites main()/handle()
+│   ├── member.py           # entry point, currently baseline smoke-test only → B rewrites main()
+│   └── mallory.py          # entry point (TODO body) → D
 ├── tests/
-│   ├── test_channel.py
-│   ├── test_login.py
-│   ├── test_treasury_key.py
-│   └── test_vote.py
+│   ├── test_encoding.py    # starter-provided, passing
+│   └── test_framing.py     # starter-provided, passing
+│   # add test_channel.py / test_login.py / test_sharing.py / test_opening.py / test_voting.py as each module fills in
+├── docs/
+│   └── IMPLEMENTATION_CHECKLIST.md   # starter-provided per-milestone checklist, read alongside this plan
 ├── captures/
 │   ├── 1_plain/
 │   ├── 2_secure/
@@ -75,17 +76,19 @@ zero-knowledge/
 └── requirements.txt
 ```
 
+**Shared-module consequence:** A and B (and C for `sharing.py`) are not isolated by file — every sprint's work lands in the same ~7 modules from more than one person. Coordinate function-by-function within each file (git handles non-overlapping functions in one file fine; conflicts only arise if two people touch the same function), and treat "my file" language in §5 below as "my functions in these files," not file-level ownership.
+
 Branching: one feature branch per owner (`feature/<component>-<milestone>`, e.g. `feature/server-m1`), PR into `develop` at each sprint's build deadline so the commit history actually shows each member's work across the weeks, as required. `main` stays protected by convention (README's "Branching model") — only the repo owner merges into it, once, at the very end. Never target `main` directly.
 
 ## 5. Team roles
 
-Component ownership, **persistent across all three milestones** — not one person per milestone. This is what lets the team actually do the milestones in order: every sprint needs a slice of work from all four people, so nobody sits idle while another milestone is "someone else's."
+Component ownership, **persistent across all three milestones** — not one person per milestone. This is what lets the team actually do the milestones in order: every sprint needs a slice of work from all four people, so nobody sits idle while another milestone is "someone else's." Ownership is by **function within shared modules**, not by file — see §4.
 
-| Role | Owns | Across the project |
+| Role | Owns (functions, by module) | Across the project |
 |---|---|---|
-| **A** | `server.py` | Cert/login verification (M1) → proof verification + Lagrange combine (M2) → vote tally (M3) |
-| **B** | `member.py` | Handshake/login/signing (M1) → share-check + decryption proof (M2) → ballot encryption (M3) |
-| **C** | `founder.py` + shared crypto core | Build core first (M1) → heaviest at M2 setup (sharing, commitments, vault) → idle M3, does the design sheet instead |
+| **A** | `server.py` entry point; `verify_interactive_login`+`verify_noninteractive_login` (login.py, add the missing one); `verify_request` (requests.py); `verify_certificate` call sites; `verify_decryption_share`/`combine_decryption_shares`/`lagrange_coefficient` (opening.py, sharing.py); `verify_ballot` (voting.py); server side of `channel.py`'s handshake+`SecureChannel` use | Cert/login verification (M1) → proof verification + Lagrange combine (M2) → vote tally (M3) |
+| **B** | `member.py` entry point; `register_login_secret`/`make_interactive_response`/`make_noninteractive_response` (login.py); `sign_request` (requests.py); `verify_share` (sharing.py); `make_decryption_share` (opening.py); `encrypt_vote`/`ballot_transcript` (voting.py); member side of `channel.py` | Handshake/login/signing (M1) → share-check + decryption proof (M2) → ballot encryption (M3) |
+| **C** | `founder.py` entry point; `create_certificate` (certificates.py); `make_shares`/`evaluate_polynomial` (sharing.py); RFC3526 group constants (new, in config.py or group.py); `encoding.py` already matches spec, just confirm | Build core first (M1) → heaviest at M2 setup (sharing, commitments, vault) → idle M3, does the design sheet instead |
 | **D** | `mallory.py` + all 3 attacks | A1 (M1) → A5 (M2) → A7 (M3), each timed right after that milestone's feature lands; also owns the README |
 
 Rotation note: do a 30–45 min walkthrough after each milestone so everyone can speak to any part of the code — the live eval questions any student about any file, not just what they wrote.

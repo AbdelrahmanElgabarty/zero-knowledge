@@ -1,5 +1,20 @@
 # Treasury Project — Member C Brief: Founder & Shared Crypto Core (all 3 milestones)
 
+## Real starter mapping (read this before anything below)
+
+The starter's modules are **shared files**, not split one-per-owner — your functions
+live alongside A's and B's in the same files:
+
+| Spec item below | Real function, real file |
+|---|---|
+| Canonical encoding + `H()` | `treasury/encoding.py` — **already done, matches spec exactly** (`canonical_json()`, `H(label, *values, q)`). Confirm it, don't rewrite it. |
+| Certificate issue | `create_certificate()` in `treasury/certificates.py` (A/B/D call `verify_certificate()` in the same file) |
+| RFC3526 group `p`, `q`, `g=4` | **not supplied by the starter at all** — `treasury/config.py` only has `GROUP`/ports/`t`/`n`/`WEAKNESS_NAMES`. You add `p`, `q`, `g` yourself: either into `config.py` directly, or a new `treasury/group.py` imported by everyone. Do this before A/B write login or `sharing.py`/`opening.py` code — they're blocked on it. |
+| Sharing / commitments | `make_shares()`, `evaluate_polynomial()` in `treasury/sharing.py` (B's `verify_share()`, A's `lagrange_coefficient()` live in the same file) |
+| Entry point | `treasury/founder.py` — stub `main()` only, everything below is TODO |
+
+Your "build the core first" role is really: **freeze the RFC3526 group constants and confirm `encoding.py`/`certificates.py`'s shape**, since those are what blocks A and B from writing real crypto.
+
 ## Global rules (apply to this part too)
 
 - `GROUP` = all member student IDs, sorted ascending, joined with `-`. Appears in every cert, hash, key derivation, signed message.
