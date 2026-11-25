@@ -1,5 +1,21 @@
 # Treasury Project — Member D Brief: Mallory & Attacks (`mallory.py`, all 3 milestones) + README
 
+## Real starter mapping (read this before anything below)
+
+`mallory.py` is the one entry point that genuinely stays yours alone — no shared-file
+coordination needed here, unlike A/B/C. Two things to align with the real starter:
+
+- `treasury/mallory.py` currently takes `--attack {A1..A7}` **and** `--weak <name>`
+  as two separate required args (not just `--weak <name>` as this doc implies) —
+  check your CLI matches that shape.
+- Canonical weakness names, from `treasury/config.py`'s `WEAKNESS_NAMES`: exactly
+  `unsigned-handshake`, `fixed-nonce`, `short-challenge`, `no-nonce`, `no-proof`,
+  `no-share-check`, `unsigned-ballots`. Your doc's names below should match these
+  character-for-character — verify before coding, don't paraphrase.
+- A5's weak mode (`no-proof`) lives in `treasury/opening.py`'s `make_decryption_share`/
+  `verify_decryption_share` (B writes the former, A the latter) — still not your file,
+  as your doc already says.
+
 ## Global rules (apply to this part too)
 
 - `GROUP` = all member student IDs, sorted ascending, joined with `-`. Appears in every cert, hash, key derivation, signed message.

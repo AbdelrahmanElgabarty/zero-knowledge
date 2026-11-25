@@ -1,4 +1,25 @@
-# Treasury Project — Member A Brief: Server (`server.py`, all 3 milestones)
+# Treasury Project — Member A Brief: Server-side logic (all 3 milestones)
+
+## Real starter mapping (read this before anything below)
+
+The starter's modules are **shared files**, not split one-per-owner. Your functions
+live across several files that B and C also edit — coordinate at the function
+level, not the file level:
+
+| Spec item below | Real function, real file |
+|---|---|
+| Cert verify | `verify_certificate()` in `treasury/certificates.py` |
+| Handshake server side | server branch of `treasury/channel.py` (`generate_p256_keypair`, `build_handshake_transcript`, `derive_directional_keys`, `SecureChannel`) |
+| Interactive login verify | `verify_interactive_login()` in `treasury/login.py` |
+| Non-interactive login verify | **missing from starter — you add `verify_noninteractive_login()` to `treasury/login.py`** |
+| Signed request verify + ledger | `verify_request()` in `treasury/requests.py` |
+| Decryption-share verify + combine | `verify_decryption_share()`, `combine_decryption_shares()` in `treasury/opening.py` |
+| Lagrange coefficients | `lagrange_coefficient()` in `treasury/sharing.py` |
+| Ballot verify | `verify_ballot()` in `treasury/voting.py` |
+| Entry point | `treasury/server.py` — currently a one-shot smoke-test loop (`network.serve_forever`: accept → one message → close). **Replace with a persistent per-connection loop** (thread-per-connection is fine) that holds the handshake + ongoing encrypted frames on one socket. Don't just bolt crypto onto the existing one-shot handler. |
+| RFC3526 `p`, `q`, `g` | **not in the starter** — C adds these (likely `config.py` or a new `treasury/group.py`); don't assume they already exist when you start M1 login code. |
+
+`treasury/encoding.py` already has `canonical_json()` and `H(label, *values, q)` exactly per spec — nothing to redo there.
 
 ## Global rules (apply to this part too)
 
