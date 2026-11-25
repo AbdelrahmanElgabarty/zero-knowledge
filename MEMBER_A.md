@@ -9,7 +9,8 @@ level, not the file level:
 | Spec item below | Real function, real file |
 |---|---|
 | Cert verify | `verify_certificate()` in `treasury/certificates.py` |
-| Handshake server side | server branch of `treasury/channel.py` (`generate_p256_keypair`, `build_handshake_transcript`, `derive_directional_keys`, `SecureChannel`) |
+| Handshake server side | server branch of `treasury/channel.py` (`generate_p256_keypair`, `build_handshake_transcript`, `derive_directional_keys`) |
+| **`SecureChannel` class body (symmetric, used by both sides)** | **You own this.** `encrypt`/`decrypt`, nonce-counter logic — write it once in `treasury/channel.py`. B consumes it from `member.py`, does not write a second implementation. Decided to avoid two independent `encrypt`/`decrypt` bodies fighting at merge. |
 | Interactive login verify | `verify_interactive_login()` in `treasury/login.py` |
 | Non-interactive login verify | **missing from starter — you add `verify_noninteractive_login()` to `treasury/login.py`** |
 | Signed request verify + ledger | `verify_request()` in `treasury/requests.py` |

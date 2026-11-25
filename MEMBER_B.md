@@ -8,7 +8,8 @@ level, not the file level:
 
 | Spec item below | Real function, real file |
 |---|---|
-| Keypair + handshake client side | `treasury/channel.py` (`generate_p256_keypair`, `build_handshake_transcript`, `derive_directional_keys`, `SecureChannel`) — shared class, A uses the same `SecureChannel` server-side |
+| Keypair + handshake client side | `treasury/channel.py` (`generate_p256_keypair`, `build_handshake_transcript`, `derive_directional_keys`) |
+| **`SecureChannel` class body** | **A owns this, not you.** Consume `encrypt`/`decrypt` from `member.py`; don't write your own — avoids two independent implementations fighting at merge. |
 | Registration | `register_login_secret()` in `treasury/login.py` |
 | Interactive login response | `make_interactive_response()` in `treasury/login.py` |
 | Non-interactive login response | `make_noninteractive_response()` in `treasury/login.py` — **currently a bare `raise NotImplementedError` stub with no real signature**, you define its real parameters |
