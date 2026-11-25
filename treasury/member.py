@@ -61,6 +61,23 @@ def short(value: int | str) -> str:
     return (value if isinstance(value, str) else format(value, "x"))[:8]
 
 
+def describe(value) -> str:
+    """A short, safe picture of something the server sent, for the logs."""
+    try:
+        return repr(value)[:200]
+    except RecursionError:
+        return "a deeply nested value"
+
+
+def receive_json(sock: socket.socket):
+    """recv_json, with replies that json cannot load (too deeply nested, or a
+    number with thousands of digits) reported as the server's fault."""
+    try:
+        return recv_json(sock)
+    except (RecursionError, ValueError) as exc:
+        raise MemberError("server sent a frame that is not acceptable JSON") from exc
+
+
 def parse_hex(message: dict, key: str, max_bits: int) -> int:
     """Read a lowercase-hex integer field of at most max_bits bits."""
     text = message.get(key)
@@ -180,7 +197,10 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
         send_json(sock, {"cert": identity.certificate, "X": X_hex})
         log.info("handshake: sent certificate (group %s) and X=%s", GROUP, short(X_hex))
 
-        reply = recv_json(sock)
+        try:
+            reply = receive_json(sock)
+        except MemberError as exc:
+            raise HandshakeError(str(exc)) from exc
         if reply is None:
             raise HandshakeError("server closed the connection: our certificate was refused")
         if not isinstance(reply, dict):
@@ -273,17 +293,17 @@ class MemberClient:
 
     def _receive(self, expected_op: str) -> dict:
         if self.weak == NO_ENCRYPTION:
-            message = recv_json(self.sock)
+            message = receive_json(self.sock)
         else:
             frame = framing.recv_bytes(self.sock)
             try:
                 message = None if frame is None else json.loads(self.channel.decrypt(frame))
-            except ValueError as exc:
+            except (RecursionError, ValueError) as exc:
                 raise MemberError("server sent a frame that is not JSON") from exc
         if message is None:
             raise MemberError("server closed the connection")
         if not isinstance(message, dict) or message.get("op") != expected_op:
-            raise MemberError(f"expected {expected_op}, server sent {message!r}")
+            raise MemberError(f"expected {expected_op}, server sent {describe(message)}")
         return message
 
     def _exchange(self, message: dict, expected_op: str) -> dict:

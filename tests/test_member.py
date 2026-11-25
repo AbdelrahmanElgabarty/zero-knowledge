@@ -126,6 +126,16 @@ class HandshakeTests(unittest.TestCase):
                     self.run_handshake(spoil)
                 self.assertIsNone(self.seen.get("reply"))  # we signed nothing
 
+    def test_json_that_cannot_be_loaded_is_refused_without_a_crash(self):
+        for payload in (b"[" * 100_000, b"1" * 5_000, b"{", b"\xff"):
+            with self.subTest(payload[:5]):
+                ours, theirs = socket.socketpair()
+                with ours, theirs:
+                    ours.settimeout(5)
+                    theirs.sendall(len(payload).to_bytes(4, "big") + payload)
+                    with self.assertRaises((member.HandshakeError, ProtocolError)):
+                        member.do_handshake(ours, self.identity, Log())
+
     def test_refused_certificate_stops_the_handshake(self):
         for weak in (None, member.UNSIGNED_HANDSHAKE):
             self.seen = {}
