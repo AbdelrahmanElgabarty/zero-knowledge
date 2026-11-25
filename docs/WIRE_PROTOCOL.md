@@ -1,0 +1,62 @@
+# Post-handshake wire protocol (A's contract, for B's `member.py`)
+
+The spec defines the cryptographic payloads (what `R`, `z`, `e`, a signed
+request look like) but not the JSON envelope carrying them over the
+encrypted channel. This is that envelope — `member.py` must match it
+exactly or `server.py`'s `handle_op_loop` won't recognize the messages.
+
+Every message is a JSON object, `json.dumps(msg, separators=(",",":"))`,
+encrypted as one `SecureChannel.encrypt()` frame, sent with
+`framing.send_bytes`. No canonical-JSON requirement on the envelope itself
+— only on the signed/hashed sub-values inside it (certs, requests, ballots).
+
+## Registration (once per member)
+
+```
+member  -> {"op": "register", "X_M": <int>}
+server  -> {"op": "register-result", "ok": <bool>}
+```
+
+## Interactive login
+
+```
+member  -> {"op": "login-interactive", "R": <hex>}
+server  -> {"op": "login-challenge", "e": <hex>}
+member  -> {"op": "login-proof", "R": <hex>, "z": <hex>}
+server  -> {"op": "login-result", "ok": <bool>}
+```
+
+Note `R` is sent again in `login-proof` — the server doesn't need to
+remember it (it's the `g^z = R * X_M^e` check that needs it), but the
+message shape repeats it for symmetry with the non-interactive flow.
+
+## Non-interactive login
+
+```
+member  -> {"op": "login-noninteractive-start"}
+server  -> {"op": "login-nonce", "N": <hex>}
+member  -> {"op": "login-noninteractive-proof", "R": <hex>, "z": <hex>}
+server  -> {"op": "login-result", "ok": <bool>}
+```
+
+## Signed request
+
+The request itself is `treasury.requests.sign_request()`'s output dict
+(`{"group","name","seq","op","body","sig"}`) nested under `"request"` —
+its own `"op"` field (e.g. `"spend"`) is distinct from the envelope's
+`"op"`:
+
+```
+member  -> {"op": "request", "request": {...sign_request() output...}}
+server  -> {"op": "request-result", "ok": <bool>}
+```
+
+A request is only accepted if the connection has already logged in
+successfully (`login-result: {"ok": true}` on some prior message).
+
+## Errors
+
+Anything with an unrecognized `"op"` gets `{"op": "error", "message": ...}`
+back, connection stays open. A failed signature, bad nonce-counter, or
+closed socket closes the connection outright — no error message, the
+client sees EOF.

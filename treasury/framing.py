@@ -30,6 +30,27 @@ def send_json(sock: socket.socket, value: Any) -> None:
     sock.sendall(struct.pack(">I", len(payload)) + payload)
 
 
+def send_bytes(sock: socket.socket, payload: bytes) -> None:
+    """Length-prefixed opaque bytes — used for encrypted channel frames,
+    where the payload (nonce || ciphertext) isn't itself JSON."""
+    if len(payload) > MAX_FRAME_BYTES:
+        raise ProtocolError(f"Frame too large: {len(payload)} bytes")
+    sock.sendall(struct.pack(">I", len(payload)) + payload)
+
+
+def recv_bytes(sock: socket.socket) -> bytes | None:
+    header = recv_exact(sock, 4)
+    if not header:
+        return None
+    (length,) = struct.unpack(">I", header)
+    if length == 0 or length > MAX_FRAME_BYTES:
+        raise ProtocolError(f"Invalid frame length: {length}")
+    payload = recv_exact(sock, length)
+    if not payload:
+        raise ProtocolError("Connection closed before frame payload")
+    return payload
+
+
 def recv_json(sock: socket.socket) -> Any:
     header = recv_exact(sock, 4)
     if not header:
