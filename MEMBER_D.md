@@ -16,6 +16,14 @@ coordination needed here, unlike A/B/C. Two things to align with the real starte
   `verify_decryption_share` (B writes the former, A the latter) — still not your file,
   as your doc already says.
 
+## Before you implement each part — check `develop` is actually ready
+
+`git pull origin develop` first, every time, before starting any item below. You can't attack a feature that isn't actually merged yet, even if the spec says it should exist by now:
+
+- **A1 (`unsigned-handshake`)**: confirm `treasury/channel.py`'s `SecureChannel` (A's work) and `treasury/login.py`'s functions on `develop` aren't `raise NotImplementedError`, and that `treasury/server.py` has been rewritten off the one-shot baseline loop into a persistent connection — your proxy needs a real multi-message handshake to intercept, not the starter's single-message smoke test.
+- **A5 (`no-proof`)**: confirm B's `make_decryption_share` and A's `verify_decryption_share`/`combine_decryption_shares` (`opening.py`) are both merged, and that `--weak no-proof` is actually wired into B's `member.py`, not just described in this doc.
+- **A7 (`unsigned-ballots`)**: confirm M2's vault key flow fully works first (per the strict M1→M2→M3 order), then that B's `encrypt_vote`/`ballot_transcript` and A's `verify_ballot` (`voting.py`) are merged. Also confirm your own A1 proxy still works against whatever `channel.py` looks like on `develop` now — if A changed `SecureChannel`'s shape since you built A1, your reused proxy code may need updating before you can extend it for A7.
+
 ## Global rules (apply to this part too)
 
 - `GROUP` = all member student IDs, sorted ascending, joined with `-`. Appears in every cert, hash, key derivation, signed message.

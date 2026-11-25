@@ -15,6 +15,14 @@ live alongside A's and B's in the same files:
 
 Your "build the core first" role is really: **freeze the RFC3526 group constants and confirm `encoding.py`/`certificates.py`'s shape**, since those are what blocks A and B from writing real crypto.
 
+## Before you implement each part — check `develop` is actually ready
+
+`git pull origin develop` first, every time, before starting any item below:
+
+- **RFC3526 `p`, `q`, `g` + `create_certificate`/`verify_certificate`**: already merged to `develop` (PR #1) — confirm by checking `treasury/config.py` has real `p`/`q`/`g` values and `treasury/certificates.py`'s two functions aren't `raise NotImplementedError` before building anything that assumes them. Don't redo this work; if something's wrong with it, fix it in place, don't fork a second copy.
+- **`make_shares`/`evaluate_polynomial` (`sharing.py`)**: no cross-person dependency beyond the RFC3526 group (already merged) — but check `develop`'s current `sharing.py` first anyway, since A's `lagrange_coefficient()` and B's `verify_share()` live in the same file and may already be there; don't overwrite their functions when you add yours.
+- **Founder's M2 vault setup (`founder.py`)**: per the strict M1→M2→M3 build order, don't start this until A+B's M1 (handshake, login, signed requests) is actually merged and passing its own checklist on `develop` — not just "should be done by now."
+
 ## Global rules (apply to this part too)
 
 - `GROUP` = all member student IDs, sorted ascending, joined with `-`. Appears in every cert, hash, key derivation, signed message.

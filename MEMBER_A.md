@@ -20,6 +20,19 @@ level, not the file level:
 | Entry point | `treasury/server.py` — currently a one-shot smoke-test loop (`network.serve_forever`: accept → one message → close). **Replace with a persistent per-connection loop** (thread-per-connection is fine) that holds the handshake + ongoing encrypted frames on one socket. Don't just bolt crypto onto the existing one-shot handler. |
 | RFC3526 `p`, `q`, `g` | **not in the starter** — C adds these (likely `config.py` or a new `treasury/group.py`); don't assume they already exist when you start M1 login code. |
 
+## Before you implement each part — check `develop` is actually ready
+
+`git pull origin develop` first, every time, before starting any item below. Don't code against what the spec *says* should exist — check it's *merged*:
+
+- **`channel.py` (`SecureChannel`)**: your own work, no dependency — start anytime.
+- **`verify_interactive_login`/`verify_noninteractive_login` (`login.py`)**: open `treasury/config.py` on `develop` and confirm `p`, `q`, `g` are real integers, not missing/placeholder. If they're not there yet, don't stub your own copy — wait for C's merge, or you'll both define the group differently and one side gets thrown away.
+- **`verify_certificate` call sites**: confirm `treasury/certificates.py`'s `create_certificate`/`verify_certificate` on `develop` are implemented (not `raise NotImplementedError`) before wiring cert checks into your handshake code.
+- **`verify_request` (`requests.py`)**: same RFC3526-group check as login; also confirm B's `sign_request` on `develop` produces the dict shape you expect (currently: `{"group","name","seq","op","body","sig"}`) — if B changes that shape later, your `verify_request` breaks silently.
+- **`verify_decryption_share`/`combine_decryption_shares` (`opening.py`)**: confirm C's `sharing.py` commitments (`make_shares`, the `h_i = C_0·C_1^i·C_2^(i^2)` formula) are merged, and check B's `make_decryption_share` signature on `develop` — don't guess its return shape, read the merged version.
+- **`lagrange_coefficient` (`sharing.py`)**: no cross-person dependency beyond the RFC3526 group — safe once that's merged.
+- **`verify_ballot` (`voting.py`)**: confirm B's `encrypt_vote`/`ballot_transcript` are merged first, and that M2's vault key `h` flow actually works end-to-end (M3 depends on M2, per the strict build order) — don't start M3 verify code while M2 is still failing its own checklist.
+- **`server.py`'s persistent loop rewrite**: no dependency, but do it before any of the verify functions above are wired in — they're useless bolted onto the one-shot `serve_forever`.
+
 `treasury/encoding.py` already has `canonical_json()` and `H(label, *values, q)` exactly per spec — nothing to redo there.
 
 ## Global rules (apply to this part too)

@@ -20,6 +20,18 @@ level, not the file level:
 | Entry point | `treasury/member.py` — currently a one-shot smoke-test (`network.send_and_receive`: connect → one message → done). **Replace with a persistent connection** that does the 3-message handshake then stays open for login + signed requests, same socket. |
 | RFC3526 `p`, `q`, `g` | **not in the starter** — C adds these; don't assume they exist yet. |
 
+## Before you implement each part — check `develop` is actually ready
+
+`git pull origin develop` first, every time, before starting any item below:
+
+- **`channel.py` client side (keypair, handshake transcript)**: no dependency, start anytime — but check `treasury/channel.py` on `develop` for A's `SecureChannel` class before you write `member.py`'s connection loop against it. If it's still `raise NotImplementedError`, build the handshake messages but don't wire in encrypt/decrypt yet.
+- **`register_login_secret`/`make_interactive_response`/`make_noninteractive_response` (`login.py`)**: open `treasury/config.py` on `develop`, confirm `p`, `q`, `g` are real integers. Don't invent your own group values to unblock yourself — you and A must use the identical constants or nothing verifies.
+- **`sign_request` (`requests.py`)**: same RFC3526-group check. Also confirm the dict shape you return matches what A's `verify_request` expects on `develop` (currently `{"group","name","seq","op","body","sig"}`) — check the merged `verify_request`, don't assume.
+- **`verify_share` (`sharing.py`)**: confirm C's `make_shares`/commitment format (`C_0, C_1, C_2`) is merged on `develop` before writing your check — the formula (`h_i = C_0·C_1^i·C_2^(i^2) mod p`) is only correct if C's commitment ordering matches.
+- **`make_decryption_share` (`opening.py`)**: confirm your own share `s_i` handling lines up with whatever `verify_share` already landed as (same file, same milestone) — check `develop`'s current `opening.py`/`sharing.py` before assuming a signature.
+- **`encrypt_vote`/`ballot_transcript` (`voting.py`)**: this is M3 — don't start it until M2's vault key `h` actually works end-to-end on `develop` (per the strict M1→M2→M3 build order), even if your own M1/M2 pieces are already merged.
+- **`member.py`'s persistent-connection rewrite**: depends on A's `SecureChannel` being real, not stubbed — check before wiring the full connection loop, not just before calling `encrypt`/`decrypt`.
+
 `treasury/encoding.py` already has `canonical_json()` and `H(label, *values, q)` exactly per spec — nothing to redo there.
 
 ## Global rules (apply to this part too)
