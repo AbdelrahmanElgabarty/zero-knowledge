@@ -106,6 +106,16 @@ def _send_msg(conn, channel: SecureChannel, msg: dict) -> None:
     send_bytes(conn, channel.encrypt(json.dumps(msg, separators=(",", ":")).encode()))
 
 
+def _parse_hex_int(msg: dict, key: str) -> int | None:
+    """int(msg[key], 16), or None on anything malformed — never raises, so a
+    client sending garbage gets a clean rejection, not a dead connection
+    thread with a bare traceback."""
+    try:
+        return int(msg[key], 16)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _recv_msg(conn, channel: SecureChannel) -> dict | None:
     import json
     frame = recv_bytes(conn)
@@ -153,16 +163,22 @@ def handle_op_loop(conn, member_name: str, channel: SecureChannel, member_cert: 
             # R must be committed before e is minted, or the proof is forgeable
             # with no knowledge of x_M: pick e first and the client can compute
             # R = g^z * X_M^-e for any z it likes. Store R now, challenge after.
-            pending_R = int(msg["R"], 16)
+            R = _parse_hex_int(msg, "R")
+            if R is None:
+                log.warning("%s: login-interactive with malformed R", member_name)
+                _send_msg(conn, channel, {"op": "error", "message": "malformed R"})
+                continue
+            pending_R = R
             pending_challenge = secrets.randbelow(2**128)
             _send_msg(conn, channel, {"op": "login-challenge", "e": format(pending_challenge, "x")})
 
         elif op == "login-proof":
             e = pending_challenge
             R = pending_R
+            z = _parse_hex_int(msg, "z")
             X_M = state.registered_X_M.get(member_name)
-            ok = (e is not None and R is not None and X_M is not None and verify_interactive_login(
-                R, int(msg["z"], 16), e, X_M, p, q, g))
+            ok = (e is not None and R is not None and z is not None and X_M is not None
+                  and verify_interactive_login(R, z, e, X_M, p, q, g))
             authenticated = authenticated or ok
             log.info("login %s (interactive): %s", member_name, "OK" if ok else "FAILED")
             _send_msg(conn, channel, {"op": "login-result", "ok": ok})
@@ -174,19 +190,22 @@ def handle_op_loop(conn, member_name: str, channel: SecureChannel, member_cert: 
 
         elif op == "login-noninteractive-proof":
             N = pending_nonce
+            R = _parse_hex_int(msg, "R")
+            z = _parse_hex_int(msg, "z")
             X_M = state.registered_X_M.get(member_name)
             ok = False
-            if N is not None and X_M is not None:
+            if N is not None and R is not None and z is not None and X_M is not None:
                 with state.lock:
                     ok = verify_noninteractive_login(
-                        member_name, X_M, N, int(msg["R"], 16), int(msg["z"], 16),
-                        p, q, g, state.used_nonces[member_name])
+                        member_name, X_M, N, R, z, p, q, g, state.used_nonces[member_name])
             authenticated = authenticated or ok
             log.info("login %s (non-interactive): %s", member_name, "OK" if ok else "FAILED")
             _send_msg(conn, channel, {"op": "login-result", "ok": ok})
 
         elif op == "request":
-            request = msg.get("request", {})
+            request = msg.get("request")
+            if not isinstance(request, dict):
+                request = {}
             if not authenticated:
                 ok = False
             else:
