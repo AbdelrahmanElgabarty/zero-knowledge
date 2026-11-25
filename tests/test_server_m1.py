@@ -137,16 +137,16 @@ class ServerM1Tests(unittest.TestCase):
         send_msg(sock, channel, {"op": "register", "X_M": X_M})
         self.assertTrue(recv_msg(sock, channel)["ok"])
 
-        send_msg(sock, channel, {"op": "login-interactive", "R": "0"})
+        import secrets
+        k = secrets.randbelow(q)
+        R = pow(g, k, p)
+        send_msg(sock, channel, {"op": "login-interactive", "R": format(R, "x")})
         challenge = recv_msg(sock, channel)
         self.assertEqual(challenge["op"], "login-challenge")
         e = int(challenge["e"], 16)
 
-        import secrets
-        k = secrets.randbelow(q)
-        R = pow(g, k, p)
         z = (k + e * x_m) % q
-        send_msg(sock, channel, {"op": "login-proof", "R": format(R, "x"), "z": format(z, "x")})
+        send_msg(sock, channel, {"op": "login-proof", "z": format(z, "x")})
         self.assertTrue(recv_msg(sock, channel)["ok"])
 
         from treasury.requests import sign_request
@@ -179,11 +179,39 @@ class ServerM1Tests(unittest.TestCase):
         priv, cert = self.fixture.member_identities["M2"]
         sock = self.fixture.connect()
         channel = do_client_handshake(sock, "M2", priv, cert)
-        send_msg(sock, channel, {"op": "login-interactive", "R": "0"})
+        send_msg(sock, channel, {"op": "login-interactive", "R": "1"})
         challenge = recv_msg(sock, channel)
-        send_msg(sock, channel, {"op": "login-proof", "R": "1", "z": "1"})
+        send_msg(sock, channel, {"op": "login-proof", "z": "1"})
         self.assertFalse(recv_msg(sock, channel)["ok"])
         sock.close()
+
+    def test_forged_login_without_secret_is_rejected(self):
+        """Regression test for the Schnorr-soundness bug Checker caught: the
+        server must commit R before minting e, and login-proof must not be
+        able to resupply a different R. An attacker who only knows the
+        public X_M (sent in cleartext at registration) must not be able to
+        log in without ever knowing x_M."""
+        priv, cert = self.fixture.member_identities["M1"]
+        sock = self.fixture.connect()
+        self.addCleanup(sock.close)
+        channel = do_client_handshake(sock, "M1", priv, cert)
+
+        x_m = 777 % q
+        X_M = pow(g, x_m, p)
+        send_msg(sock, channel, {"op": "register", "X_M": X_M})
+        self.assertTrue(recv_msg(sock, channel)["ok"])
+
+        # Attacker: pick an R up front (has to, server now reads it), then
+        # try to forge z for whatever e comes back WITHOUT using x_m.
+        import secrets
+        decoy_R = pow(g, secrets.randbelow(q), p)
+        send_msg(sock, channel, {"op": "login-interactive", "R": format(decoy_R, "x")})
+        challenge = recv_msg(sock, channel)
+        e = int(challenge["e"], 16)
+
+        forged_z = secrets.randbelow(q)  # chosen with no knowledge of x_m
+        send_msg(sock, channel, {"op": "login-proof", "z": format(forged_z, "x")})
+        self.assertFalse(recv_msg(sock, channel)["ok"], "forged login must be rejected")
 
     def test_tampered_frame_closes_connection(self):
         priv, cert = self.fixture.member_identities["M1"]

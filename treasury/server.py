@@ -121,6 +121,7 @@ def handle_op_loop(conn, member_name: str, channel: SecureChannel, member_cert: 
     member_public_key = serialization.load_pem_public_key(member_cert["public_key"].encode())
     authenticated = False
     pending_challenge = None
+    pending_R = None
     pending_nonce = None
 
     while True:
@@ -135,9 +136,11 @@ def handle_op_loop(conn, member_name: str, channel: SecureChannel, member_cert: 
         op = msg.get("op")
 
         if op == "register":
+            X_M = msg.get("X_M")
+            valid_element = isinstance(X_M, int) and 1 < X_M < p and pow(X_M, q, p) == 1
             with state.lock:
-                if member_name not in state.registered_X_M:
-                    state.registered_X_M[member_name] = msg["X_M"]
+                if valid_element and member_name not in state.registered_X_M:
+                    state.registered_X_M[member_name] = X_M
                     state.last_sequence.setdefault(member_name, 0)
                     state.used_nonces.setdefault(member_name, set())
                     ok = True
@@ -147,17 +150,23 @@ def handle_op_loop(conn, member_name: str, channel: SecureChannel, member_cert: 
             _send_msg(conn, channel, {"op": "register-result", "ok": ok})
 
         elif op == "login-interactive":
+            # R must be committed before e is minted, or the proof is forgeable
+            # with no knowledge of x_M: pick e first and the client can compute
+            # R = g^z * X_M^-e for any z it likes. Store R now, challenge after.
+            pending_R = int(msg["R"], 16)
             pending_challenge = secrets.randbelow(2**128)
             _send_msg(conn, channel, {"op": "login-challenge", "e": format(pending_challenge, "x")})
 
         elif op == "login-proof":
             e = pending_challenge
+            R = pending_R
             X_M = state.registered_X_M.get(member_name)
-            ok = (e is not None and X_M is not None and verify_interactive_login(
-                int(msg["R"], 16), int(msg["z"], 16), e, X_M, p, q, g))
+            ok = (e is not None and R is not None and X_M is not None and verify_interactive_login(
+                R, int(msg["z"], 16), e, X_M, p, q, g))
             authenticated = authenticated or ok
             log.info("login %s (interactive): %s", member_name, "OK" if ok else "FAILED")
             _send_msg(conn, channel, {"op": "login-result", "ok": ok})
+            pending_R = pending_challenge = None
 
         elif op == "login-noninteractive-start":
             pending_nonce = secrets.randbelow(2**128)

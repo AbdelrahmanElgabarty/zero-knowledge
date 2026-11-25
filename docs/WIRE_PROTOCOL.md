@@ -22,13 +22,19 @@ server  -> {"op": "register-result", "ok": <bool>}
 ```
 member  -> {"op": "login-interactive", "R": <hex>}
 server  -> {"op": "login-challenge", "e": <hex>}
-member  -> {"op": "login-proof", "R": <hex>, "z": <hex>}
+member  -> {"op": "login-proof", "z": <hex>}
 server  -> {"op": "login-result", "ok": <bool>}
 ```
 
-Note `R` is sent again in `login-proof` — the server doesn't need to
-remember it (it's the `g^z = R * X_M^e` check that needs it), but the
-message shape repeats it for symmetry with the non-interactive flow.
+**`R` is committed in `login-interactive` and not resent.** The server
+stores it and uses that stored value for the `g^z = R * X_M^e` check —
+`login-proof` cannot resupply a different `R`. This is load-bearing:
+minting `e` before `R` is committed breaks Schnorr soundness entirely —
+an attacker who only knows the public `X_M` can pick any `z`, then compute
+`R = g^z * X_M^-e` *after* seeing `e`, and the check passes with zero
+knowledge of the member's secret. An earlier version of this server
+sent `e` without reading the client's `R` at all and had exactly this
+hole; fixed, don't reintroduce it.
 
 ## Non-interactive login
 
