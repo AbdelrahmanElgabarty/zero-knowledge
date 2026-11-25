@@ -24,3 +24,6 @@ founder_secret*
 .DS_Store
 .vscode/
 .idea/
+
+# Per-session AI coordinator state — not useful to other members or their agents
+.handoff/
