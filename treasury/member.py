@@ -1,26 +1,462 @@
-"""Runnable cleartext transport smoke-test member (not Milestone 1 login)."""
-import argparse
+"""Milestone 1 member: signed handshake, encrypted channel, login, signed requests.
 
-from .config import GROUP, HOST, SERVER_PORT, validate_group
+One program, run as M1..M5:
+
+    python -m treasury.member --name M1 --login both --spend 50 --reason pizza
+
+The messages inside the channel follow docs/WIRE_PROTOCOL.md.
+"""
+import argparse
+import json
+import os
+import re
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from . import config, framing
+from .certificates import verify_certificate
+from .channel import (
+    ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
+    public_key_from_hex, public_key_to_hex,
+)
+from .config import (
+    DATA_DIR, GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
+    WEAKNESS_NAMES, validate_group,
+)
+from .encoding import H, canonical_json
+from .framing import ProtocolError, recv_json, send_json
 from .logging_utils import get_logger
-from .network import send_and_receive
+from .login import (
+    make_interactive_commitment, make_interactive_response,
+    make_noninteractive_response, register_login_secret,
+)
+from .requests import sign_request
+
+# p, q, g (founder role) and send_bytes/recv_bytes (server role) are not on
+# develop yet, so they are looked up in their modules when they are used.
+UNSIGNED_HANDSHAKE = "unsigned-handshake"
+# Required for capture 1 but not (yet) listed in config.WEAKNESS_NAMES.
+NO_ENCRYPTION = "no-encryption"
+MEMBER_WEAKNESSES = {UNSIGNED_HANDSHAKE, NO_ENCRYPTION}
+
+CHALLENGE_BITS = 128
+_LOWER_HEX = re.compile(r"[0-9a-f]+")
+
+
+class MemberError(Exception):
+    """The server's behaviour is unacceptable; the connection is closed."""
+
+
+class HandshakeError(MemberError):
+    """The server could not be authenticated."""
+
+
+def short(value: int | str) -> str:
+    """First 8 hex digits of a value, for the logs."""
+    return (value if isinstance(value, str) else format(value, "x"))[:8]
+
+
+def describe(value) -> str:
+    """A short, safe picture of something the server sent, for the logs."""
+    try:
+        return repr(value)[:200]
+    except RecursionError:
+        return "a deeply nested value"
+
+
+def receive_json(sock: socket.socket):
+    """recv_json, with replies that json cannot load (too deeply nested, or a
+    number with thousands of digits) reported as the server's fault."""
+    try:
+        return recv_json(sock)
+    except (RecursionError, ValueError) as exc:
+        raise MemberError("server sent a frame that is not acceptable JSON") from exc
+
+
+def parse_hex(message: dict, key: str, max_bits: int) -> int:
+    """Read a lowercase-hex integer field of at most max_bits bits."""
+    text = message.get(key)
+    if not isinstance(text, str) or len(text) > max_bits or not _LOWER_HEX.fullmatch(text):
+        raise MemberError(f"server sent a malformed {key}")
+    value = int(text, 16)
+    if value.bit_length() > max_bits:
+        raise MemberError(f"server sent a {key} longer than {max_bits} bits")
+    return value
+
+
+# --- key material and persistent state ---------------------------------------
+
+@dataclass
+class Identity:
+    """This member's own key and certificate, and the founder's public key."""
+    name: str
+    private_key: ec.EllipticCurvePrivateKey
+    certificate: dict
+    founder_public_key: ec.EllipticCurvePublicKey
+
+
+def load_identity(name: str, private_key: Path, certificate: Path, founder_pub: Path) -> Identity:
+    return Identity(
+        name=name,
+        private_key=serialization.load_pem_private_key(private_key.read_bytes(), password=None),
+        certificate=json.loads(certificate.read_text(encoding="utf-8")),
+        founder_public_key=serialization.load_pem_public_key(founder_pub.read_bytes()),
+    )
+
+
+def _write_private(path: Path, value: dict) -> None:
+    """Atomically replace path, readable by the owner only (where supported)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp.secret")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(value, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+class MemberStore:
+    """The member's private files: login.secret (x_M) and member_state.json
+    (whether registration succeeded, and the last request number used)."""
+
+    def __init__(self, directory: Path, name: str):
+        self.name = name
+        self._secret_path = directory / "login.secret"
+        self._state_path = directory / "member_state.json"
+        self._state = {"registered": False, "seq": 0}
+        if self._state_path.exists():
+            self._state.update(json.loads(self._state_path.read_text(encoding="utf-8")))
+        self.x_M, self.X_M = self._load_or_create_secret()
+
+    def _load_or_create_secret(self) -> tuple[int, int]:
+        if self._secret_path.exists():
+            x_M = int(json.loads(self._secret_path.read_text(encoding="utf-8"))["x_M"], 16)
+            if not 0 < x_M < config.q:
+                raise ValueError(f"{self._secret_path} does not hold a login secret in Z_q")
+            return x_M, pow(config.g, x_M, config.p)
+        x_M, X_M = register_login_secret(self.name, config.p, config.q, config.g)
+        # Saved before X_M is ever sent: the server keeps the first X_M it
+        # sees, so losing x_M after registering would lock this member out.
+        _write_private(self._secret_path, {"x_M": format(x_M, "x")})
+        return x_M, X_M
+
+    @property
+    def registered(self) -> bool:
+        return self._state["registered"]
+
+    def set_registered(self, value: bool) -> None:
+        if self._state["registered"] != value:
+            self._state["registered"] = value
+            _write_private(self._state_path, self._state)
+
+    def next_seq(self) -> int:
+        """Reserve the next request number. Persisted before it is used, so a
+        crash can skip a number but never repeat one."""
+        self._state["seq"] += 1
+        _write_private(self._state_path, self._state)
+        return self._state["seq"]
+
+
+# --- handshake ---------------------------------------------------------------
+
+def _sign(private_key, transcript: list) -> str:
+    return private_key.sign(canonical_json(transcript), ec.ECDSA(hashes.SHA256())).hex()
+
+
+def _signature_ok(public_key, transcript: list, signature_hex) -> bool:
+    try:
+        public_key.verify(bytes.fromhex(signature_hex), canonical_json(transcript),
+                          ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, TypeError, ValueError):
+        return False
+
+
+def _certificate_ok(certificate, founder_public_key, expected_name: str) -> bool:
+    try:
+        return verify_certificate(certificate, founder_public_key, expected_name)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False  # wrong types inside the certificate
+
+
+def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None = None) -> SecureChannel:
+    """Run the member's side of the handshake; return the encrypted channel.
+
+    Raises HandshakeError on any failure; the caller closes the connection.
+    """
+    name = identity.name
+    x = generate_p256_keypair()  # fresh for every connection
+    try:
+        X_hex = public_key_to_hex(x.public_key())
+        send_json(sock, {"cert": identity.certificate, "X": X_hex})
+        log.info("handshake: sent certificate (group %s) and X=%s", GROUP, short(X_hex))
+
+        try:
+            reply = receive_json(sock)
+        except MemberError as exc:
+            raise HandshakeError(str(exc)) from exc
+        if reply is None:
+            raise HandshakeError("server closed the connection: our certificate was refused")
+        if not isinstance(reply, dict):
+            raise HandshakeError("malformed server reply")
+
+        certificate, Y_hex = reply.get("cert"), reply.get("Y")
+        if not _certificate_ok(certificate, identity.founder_public_key, "server"):
+            raise HandshakeError("server certificate REJECTED")
+        log.info("handshake: server certificate OK (group %s)", certificate["group"])
+
+        try:
+            Y = public_key_from_hex(Y_hex)
+        except (TypeError, ValueError) as exc:
+            raise HandshakeError("Y is not a point on P-256") from exc
+
+        if weak == UNSIGNED_HANDSHAKE:
+            log.warning("handshake: Y=%s accepted WITHOUT a server signature (weak)", short(Y_hex))
+            member_signature = ""
+        else:
+            server_key = serialization.load_pem_public_key(certificate["public_key"].encode())
+            signature = reply.get("sig")
+            if not _signature_ok(server_key, ["hs-server", GROUP, name, X_hex, Y_hex], signature):
+                raise HandshakeError(
+                    f"server signature {'INVALID' if signature else 'MISSING'}: "
+                    f"X={short(X_hex)} Y={short(Y_hex)}")
+            log.info("handshake: server signature OK: X=%s Y=%s sig=%s",
+                     short(X_hex), short(Y_hex), short(signature))
+            member_signature = _sign(identity.private_key,
+                                     ["hs-member", GROUP, name, X_hex, Y_hex])
+
+        send_json(sock, {"sig": member_signature})
+        log.info("handshake: sent our signature sig=%s", short(member_signature) or "(none)")
+
+        member_to_server, server_to_member = derive_directional_keys(
+            x.exchange(ec.ECDH(), Y), name, X_hex, Y_hex)
+        return SecureChannel(send_key=member_to_server, receive_key=server_to_member)
+    finally:
+        del x  # nothing later needs it; erase it before any request is sent
+
+
+# --- client ------------------------------------------------------------------
+
+class MemberClient:
+    """One connection to the treasury server. Use as a context manager."""
+
+    def __init__(self, identity: Identity, store: MemberStore, host: str, port: int,
+                 log, weak: str | None = None):
+        self.identity = identity
+        self.store = store
+        self.host = host
+        self.port = port
+        self.log = log
+        self.weak = weak
+        self.sock: socket.socket | None = None
+        self.channel: SecureChannel | None = None
+
+    def __enter__(self) -> "MemberClient":
+        self.connect()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self.host, self.port), timeout=SOCKET_TIMEOUT_SECONDS)
+        self.log.info("connected to %s:%d", self.host, self.port)
+        try:
+            self.channel = do_handshake(self.sock, self.identity, self.log, self.weak)
+        except BaseException:
+            self.close()
+            raise
+        if self.weak == NO_ENCRYPTION:
+            self.log.warning("channel: frames are sent as PLAIN JSON (weak)")
+        else:
+            self.log.info("channel: session keys derived, AES-256-GCM on")
+
+    def close(self) -> None:
+        self.channel = None
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+            self.log.info("connection closed")
+
+    def _send(self, message: dict) -> None:
+        if self.weak == NO_ENCRYPTION:
+            send_json(self.sock, message)
+        else:
+            payload = json.dumps(message, separators=(",", ":")).encode()
+            framing.send_bytes(self.sock, self.channel.encrypt(payload))
+
+    def _receive(self, expected_op: str) -> dict:
+        if self.weak == NO_ENCRYPTION:
+            message = receive_json(self.sock)
+        else:
+            frame = framing.recv_bytes(self.sock)
+            try:
+                message = None if frame is None else json.loads(self.channel.decrypt(frame))
+            except (RecursionError, ValueError) as exc:
+                raise MemberError("server sent a frame that is not JSON") from exc
+        if message is None:
+            raise MemberError("server closed the connection")
+        if not isinstance(message, dict) or message.get("op") != expected_op:
+            raise MemberError(f"expected {expected_op}, server sent {describe(message)}")
+        return message
+
+    def _exchange(self, message: dict, expected_op: str) -> dict:
+        """Send one message and wait for its reply. Any failure closes the
+        connection, so a half-finished exchange is never continued."""
+        if self.sock is None:
+            raise MemberError("not connected")
+        try:
+            self._send(message)
+            return self._receive(expected_op)
+        except (MemberError, ChannelError, ProtocolError, OSError):
+            self.close()
+            raise
+
+    def register(self) -> bool:
+        """Send X_M. The server keeps the first X_M it receives for a name."""
+        X_M = self.store.X_M
+        # A JSON integer, not hex: docs/WIRE_PROTOCOL.md and server.py require it.
+        result = self._exchange({"op": "register", "X_M": X_M}, "register-result")
+        ok = result.get("ok") is True
+        if ok:
+            self.store.set_registered(True)
+        self.log.info("register %s: X_M=%s %s", self.identity.name, short(X_M),
+                      "accepted" if ok else "refused (server already has an X_M)")
+        return ok
+
+    def login_interactive(self) -> bool:
+        k, R = make_interactive_commitment(config.p, config.q, config.g)
+        self.log.info("login (interactive): sending R=%s", short(R))
+        challenge = self._exchange({"op": "login-interactive", "R": format(R, "x")},
+                                   "login-challenge")
+        e = self._parse_or_close(challenge, "e")
+        z = make_interactive_response(self.store.x_M, k, e, config.q)
+        del k  # one response per k
+        result = self._exchange({"op": "login-proof", "z": format(z, "x")}, "login-result")
+        return self._login_done("interactive", f"R={short(R)} e={short(e)} z={short(z)}", result)
+
+    def login_noninteractive(self) -> bool:
+        reply = self._exchange({"op": "login-noninteractive-start"}, "login-nonce")
+        N = self._parse_or_close(reply, "N")
+        name, X_M = self.identity.name, self.store.X_M
+        R, z = make_noninteractive_response(name, self.store.x_M, X_M, N,
+                                           config.p, config.q, config.g)
+        e = H("login", name, X_M, R, N, q=config.q)
+        result = self._exchange({"op": "login-noninteractive-proof",
+                                 "R": format(R, "x"), "z": format(z, "x")}, "login-result")
+        return self._login_done("non-interactive",
+                                f"N={short(N)} R={short(R)} e={short(e)} z={short(z)}", result)
+
+    def send_request(self, op: str, body: dict) -> bool:
+        """Sign and send one request; True if the server accepted it."""
+        seq = self.store.next_seq()
+        request = sign_request(self.identity.private_key, GROUP, self.identity.name, seq, op, body)
+        self.log.info("request %s seq %d %s %s: sending, sig=%s", self.identity.name, seq, op,
+                      json.dumps(body), short(request["sig"]))
+        result = self._exchange({"op": "request", "request": request}, "request-result")
+        ok = result.get("ok") is True
+        self.log.info("request %s seq %d %s: %s by the server", self.identity.name, seq, op,
+                      "accepted" if ok else "REJECTED")
+        return ok
+
+    def _parse_or_close(self, message: dict, key: str) -> int:
+        try:
+            return parse_hex(message, key, CHALLENGE_BITS)
+        except MemberError:
+            self.close()
+            raise
+
+    def _login_done(self, mode: str, values: str, result: dict) -> bool:
+        ok = result.get("ok") is True
+        if ok:
+            self.store.set_registered(True)
+        self.log.info("login %s (%s): %s: %s", self.identity.name, mode, values,
+                      "OK" if ok else "FAILED")
+        if not ok:
+            self.log.error("if the server was restarted it forgot our X_M: run again with --register")
+        return ok
+
+
+# --- command line ------------------------------------------------------------
+
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be positive")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Treasury member")
+    parser.add_argument("--name", default="M1", help=f"member name, e.g. {', '.join(MEMBER_NAMES)}")
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=SERVER_PORT)
+    parser.add_argument("--weak", choices=sorted(WEAKNESS_NAMES | MEMBER_WEAKNESSES))
+    parser.add_argument("--login", choices=["interactive", "noninteractive", "both", "none"],
+                        default="both")
+    parser.add_argument("--register", action="store_true",
+                        help="send X_M again (the server's registrations do not survive a restart)")
+    parser.add_argument("--spend", type=positive_int, metavar="AMOUNT", help="send a spend request")
+    parser.add_argument("--reason", default="", help="reason for --spend")
+    parser.add_argument("--private-key", type=Path, help="default: runtime/data/<name>/private_key.pem")
+    parser.add_argument("--certificate", type=Path, help="default: runtime/data/<name>/certificate.json")
+    parser.add_argument("--founder-pub", type=Path, default=DATA_DIR / "founder.pub")
+    return parser
+
+
+def run(client: MemberClient, args: argparse.Namespace) -> bool:
+    """Everything one invocation does on its connection; True if all accepted."""
+    if args.register or not client.store.registered:
+        client.register()  # if refused, the login below shows whether our X_M is the stored one
+    if args.login in ("interactive", "both") and not client.login_interactive():
+        return False
+    if args.login in ("noninteractive", "both") and not client.login_noninteractive():
+        return False
+    if args.spend is not None:
+        return client.send_request("spend", {"amount": args.spend, "reason": args.reason})
+    return True
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--name", default="M1")
-    parser.add_argument("--host", default=HOST)
-    parser.add_argument("--port", type=int, default=SERVER_PORT)
-    parser.add_argument("--weak", default=None)
+    parser = build_parser()
     args = parser.parse_args()
+    if not re.fullmatch(r"M[1-9][0-9]*", args.name):
+        parser.error("--name must be M1, M2, ...")
     validate_group()
-    logger = get_logger(args.name)
-    if args.weak:
-        logger.warning("weakness requested: %s (implement the matching deliberate weakness)", args.weak)
-    message = {"type": "hello", "group": GROUP, "name": args.name}
-    logger.info("sending baseline hello to %s:%d", args.host, args.port)
-    response = send_and_receive(args.host, args.port, message)
-    logger.info("server response: %s", response)
+    log = get_logger(args.name)
+    if args.weak in MEMBER_WEAKNESSES:
+        log.warning("WEAK MODE: %s", args.weak)
+    elif args.weak:
+        log.warning("weakness %s has no effect in member.py (Milestone 1)", args.weak)
+
+    directory = DATA_DIR / args.name
+    try:
+        identity = load_identity(args.name,
+                                 args.private_key or directory / "private_key.pem",
+                                 args.certificate or directory / "certificate.json",
+                                 args.founder_pub)
+        store = MemberStore(directory, args.name)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log.error("cannot load key material (%s); the founder must issue it first", exc)
+        raise SystemExit(1) from exc
+
+    try:
+        with MemberClient(identity, store, args.host, args.port, log, args.weak) as client:
+            ok = run(client, args)
+    except HandshakeError as exc:
+        log.error("handshake FAILED: %s", exc)
+        raise SystemExit(1) from exc
+    except (MemberError, ChannelError, ProtocolError, OSError) as exc:
+        log.error("%s", exc)
+        raise SystemExit(1) from exc
+    if not ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
