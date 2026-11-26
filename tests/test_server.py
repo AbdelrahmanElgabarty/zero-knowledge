@@ -381,6 +381,18 @@ class RequestTests(ServerTestCase):
         self.assertEqual(self.server.state.ledger[0]["seq"], 1)
         self.assertIn("ACCEPTED", self.log_text())
 
+    def test_ledger_entry_has_group_and_session_name(self):
+        self.assertTrue(self.ok(self.peer.request(1)))
+        entry = self.server.state.ledger[0]
+        self.assertEqual((entry["group"], entry["name"]), (GROUP, "M1"))
+
+    def test_op_with_newline_cannot_fake_a_log_line(self):
+        message = self.peer.request(1)
+        message["request"]["op"] = "x\nM2: request seq=9 -> ACCEPTED, added to ledger"
+        self.assertFalse(self.ok(message))
+        request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
+        self.assertEqual(len(request_lines), 1)  # the real line; the newline made no second one
+
     def test_tampered_body_rejected(self):
         message = self.peer.request(1, body={"amount": 10})
         message["request"]["body"] = {"amount": 99999}

@@ -50,8 +50,10 @@ class HandshakeError(Exception):
 
 
 def op_of(message) -> str:
-    """The op of a message for the log, without printing its (possibly huge) values."""
-    return str(message.get("op"))[:30] if isinstance(message, dict) else "?"
+    """The op of a message for the log: cut short and shown with repr, so a huge value
+    or a newline sent by a peer cannot flood the log or fake a log line."""
+    op = message.get("op") if isinstance(message, dict) else None
+    return repr(op[:30]) if isinstance(op, str) else type(op).__name__
 
 
 def parse_hex(value, max_digits: int):
@@ -140,7 +142,7 @@ class ServerState:
             if not verify_request(public_key, name, request, self.last_seq.get(name, 0)):
                 return False
             self.last_seq[name] = request["seq"]
-            self.ledger.append({"name": name, **request})
+            self.ledger.append({"group": GROUP, "name": name, **request})
             return True
 
 
@@ -385,8 +387,8 @@ class Server:
             self.log.warning("%s: request REJECTED: not logged in", session.name)
             return {"op": "request-result", "ok": False}
         ok = self.state.accept_request(session.name, session.public_key, request)
-        seq, op = (request.get("seq"), request.get("op")) if isinstance(request, dict) else (None, None)
-        self.log.info("%s: request seq=%s op=%s -> %s", session.name, seq, op,
+        seq = request.get("seq") if isinstance(request, dict) else None
+        self.log.info("%s: request seq=%s op=%s -> %s", session.name, seq, op_of(request),
                       "ACCEPTED, added to ledger" if ok else "REJECTED")
         return {"op": "request-result", "ok": ok}
 
