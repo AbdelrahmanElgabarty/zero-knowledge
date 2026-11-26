@@ -94,14 +94,18 @@ on another connection, gets `ok: false`.
 ### Signed request
 
 ```
-member -> {"op": "request", "request": {"group", "name", "seq", "op", "body", "sig"}}
+member -> {"op": "request", "request": {"op", "seq", "body", "sig"}}
 server -> {"op": "request-result", "ok": true|false}
 ```
 
-`sig` is the member's signature over `["request", GROUP, name, seq, op, body]`.
-The server accepts only if the member logged in on this connection, `name` is
-the connection's member, the signature is valid, and `seq` is greater than the
-last accepted `seq` for that member. Accepted requests are appended to the ledger.
+The request has exactly these four fields. `sig` is the member's signature over
+`["request", GROUP, name, seq, op, body]`. `GROUP` and `name` are signed but not
+sent: the server uses its own `GROUP` and the name from the member's certificate
+on this connection, so a request signed for another name or group fails, and a
+request that carries `group` or `name` fields is refused. The server accepts
+only if the member logged in on this connection, the signature is valid, and
+`seq` is greater than the last accepted `seq` for that member. Accepted requests
+are appended to the ledger.
 
 ### Closing
 
@@ -117,5 +121,20 @@ request) gets `ok: false` and the connection stays open.
 | `fixed-nonce` | always sends the same `N`, never marks it used |
 | `short-challenge` | interactive `e` is 8 bits |
 | `no-nonce` | `N` is always `0`, no nonce is needed or checked |
+| `no-encryption` | after the handshake, frames are plain JSON (see below) |
 
 Without a flag the server does the opposite of each row.
+
+`no-encryption` is not in `config.WEAKNESS_NAMES`; `server.py` and `member.py`
+each add it themselves. It is for capture 1 (`1_plain`).
+
+### Plain mode (`--weak no-encryption`)
+
+Run it on both programs (`server --weak no-encryption`, `member --weak no-encryption`).
+The handshake in section 1 is unchanged and still signed. After it, no session
+keys are used: every message of section 2 travels as a plain JSON frame
+(4-byte length plus JSON, as in `send_json`), so `R`, `z`, `X_M` and the signed
+request are readable in Wireshark. The same handlers and checks run. The server
+logs `WEAK MODE: no-encryption` at start and one `PLAIN frame` line per message.
+A server without the flag still treats such a frame as an encrypted one and
+closes the connection (`unexpected counter`).
