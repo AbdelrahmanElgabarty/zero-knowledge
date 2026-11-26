@@ -1,7 +1,15 @@
-"""Milestone 1 certificate structure. Implement signing and verification."""
+"""Milestone 1 certificates: creation and verification."""
 from dataclasses import dataclass, asdict
+from datetime import date
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from .config import GROUP
+from .encoding import canonical_json, short, sha256
+
+CERT_FIELDS = {"group", "name", "public_key", "expires", "sig"}
 
 
 @dataclass
@@ -19,12 +27,96 @@ class Certificate:
         return asdict(self)
 
 
+# ----------------------------- key helpers ---------------------------------
+
+def generate_private_key() -> ec.EllipticCurvePrivateKey:
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def private_key_to_pem(key: ec.EllipticCurvePrivateKey) -> bytes:
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+
+
+def public_key_to_pem(key: ec.EllipticCurvePublicKey) -> str:
+    return key.public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+
+
+def load_private_key(pem) -> ec.EllipticCurvePrivateKey:
+    data = pem.encode("ascii") if isinstance(pem, str) else pem
+    return serialization.load_pem_private_key(data, password=None)
+
+
+def load_public_key(pem) -> ec.EllipticCurvePublicKey:
+    data = pem.encode("ascii") if isinstance(pem, str) else pem
+    return serialization.load_pem_public_key(data)
+
+
+# ------------------------------ certificates -------------------------------
+
 def create_certificate(founder_private_key, name: str, public_key_pem: str,
                        expires: str) -> Certificate:
-    """TODO: sign canonical_json(unsigned_fields) with founder's ECDSA key."""
-    raise NotImplementedError
+    """Sign canonical_json(unsigned_fields) with the founder's ECDSA key."""
+    date.fromisoformat(expires)  # refuse a badly formatted date right away
+    cert = Certificate(group=GROUP, name=name, public_key=public_key_pem,
+                       expires=expires)
+    signature = founder_private_key.sign(
+        canonical_json(cert.unsigned_fields()), ec.ECDSA(hashes.SHA256()))
+    cert.sig = signature.hex()
+    return cert
 
 
-def verify_certificate(certificate: dict, founder_public_key, expected_name: str) -> bool:
-    """TODO: verify founder signature, GROUP, expected name and expiry date."""
-    raise NotImplementedError
+def check_certificate(certificate, founder_public_key, expected_name: str,
+                      today: date | None = None) -> tuple[bool, str]:
+    """Return (accepted, reason). The reason is meant for the program log."""
+    today = today or date.today()
+
+    # 1. Shape: exactly the five fields, all text.
+    if not isinstance(certificate, dict) or set(certificate) != CERT_FIELDS:
+        return False, "malformed certificate (wrong set of fields)"
+    if not all(isinstance(v, str) for v in certificate.values()):
+        return False, "malformed certificate (non-text field)"
+
+    # 2. The founder's signature over the other four fields.
+    unsigned = {k: v for k, v in certificate.items() if k != "sig"}
+    message = canonical_json(unsigned)
+    try:
+        founder_public_key.verify(bytes.fromhex(certificate["sig"]), message,
+                                  ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ValueError):
+        return False, f"founder signature INVALID (msg hash {short(sha256(message))})"
+
+    # 3. Group, name, expiry.
+    if certificate["group"] != GROUP:
+        return False, f"group mismatch: got {certificate['group']}, expected {GROUP}"
+    if certificate["name"] != expected_name:
+        return False, f"name mismatch: got {certificate['name']}, expected {expected_name}"
+    try:
+        expires = date.fromisoformat(certificate["expires"])
+    except ValueError:
+        return False, "malformed expiry date"
+    if today > expires:
+        return False, f"certificate EXPIRED on {certificate['expires']}"
+
+    # 4. The certified key must be a readable P-256 public key.
+    try:
+        key = load_public_key(certificate["public_key"])
+    except ValueError:
+        return False, "public key unreadable"
+    if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
+        return False, "public key is not a P-256 key"
+
+    return True, (f"certificate OK (group {GROUP}, name {expected_name}, "
+                  f"expires {certificate['expires']}), signature OK")
+
+
+def verify_certificate(certificate: dict, founder_public_key, expected_name: str,
+                       today: date | None = None) -> bool:
+    """Verify founder signature, GROUP, expected name and expiry date."""
+    return check_certificate(certificate, founder_public_key, expected_name, today)[0]

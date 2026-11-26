@@ -28,3 +28,5 @@ founder_secret*
 # Per-session AI coordinator state — not useful to other members or their agents
 .handoff/
 A_PROGRESS.md
+
+runtime/
