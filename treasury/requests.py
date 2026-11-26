@@ -13,8 +13,12 @@ def request_transcript(group: str, name: str, seq: int, op: str, body: dict) -> 
 
 
 def sign_request(private_key, group: str, name: str, seq: int, op: str, body: dict) -> dict:
-    """TODO: ECDSA-sign canonical_json(request_transcript(...))."""
-    raise NotImplementedError
+    """The signed request: its fields plus an ECDSA signature, in lowercase hex,
+    over canonical_json(request_transcript(group, name, seq, op, body))."""
+    transcript = request_transcript(group, name, seq, op, body)
+    signature = private_key.sign(canonical_json(transcript), ec.ECDSA(hashes.SHA256()))
+    return {"group": group, "name": name, "seq": seq, "op": op, "body": body,
+            "sig": signature.hex()}
 
 
 def verify_request(public_key, request: dict, last_sequence: int) -> bool:
