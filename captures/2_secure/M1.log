@@ -1,0 +1,12 @@
+M1       17:21:13  connected to 127.0.0.1:5050
+M1       17:21:13  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=045967c6
+M1       17:21:13  handshake: server certificate OK (group 16003070-16006612-16007284-16008929)
+M1       17:21:13  handshake: server signature OK: X=045967c6 Y=0487c1f3 sig=30440220
+M1       17:21:13  handshake: sent our signature sig=30450221
+M1       17:21:13  channel: session keys derived, AES-256-GCM on
+M1       17:21:13  register M1: X_M=a9d99927 accepted
+M1       17:21:13  login (interactive): sending R=2ddf8e29
+M1       17:21:13  login M1 (interactive): R=2ddf8e29 e=b262f470 z=4d49b18e: OK
+M1       17:21:13  request M1 seq 2 spend {"amount": 50, "reason": "pizza"}: sending, sig=30440220
+M1       17:21:13  request M1 seq 2 spend: accepted by the server
+M1       17:21:13  connection closed
