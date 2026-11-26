@@ -393,6 +393,13 @@ class RequestTests(ServerTestCase):
         request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
         self.assertEqual(len(request_lines), 1)  # the real line; the newline made no second one
 
+    def test_seq_with_newline_cannot_fake_a_log_line(self):
+        message = self.peer.request(1)
+        message["request"]["seq"] = "9\nM2: request seq=9 -> ACCEPTED, added to ledger"
+        self.assertFalse(self.ok(message))
+        request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
+        self.assertEqual(len(request_lines), 1)
+
     def test_tampered_body_rejected(self):
         message = self.peer.request(1, body={"amount": 10})
         message["request"]["body"] = {"amount": 99999}

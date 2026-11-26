@@ -388,7 +388,7 @@ class Server:
             return {"op": "request-result", "ok": False}
         ok = self.state.accept_request(session.name, session.public_key, request)
         seq = request.get("seq") if isinstance(request, dict) else None
-        self.log.info("%s: request seq=%s op=%s -> %s", session.name, seq, op_of(request),
+        self.log.info("%s: request seq=%.30s op=%s -> %s", session.name, repr(seq), op_of(request),
                       "ACCEPTED, added to ledger" if ok else "REJECTED")
         return {"op": "request-result", "ok": ok}
 
