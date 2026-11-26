@@ -1,7 +1,7 @@
 """Milestone 1 proof-of-knowledge login."""
 import secrets
 
-from .encoding import H
+from .encoding import H, is_valid_element
 
 
 def _random_exponent(q: int) -> int:
@@ -37,8 +37,26 @@ def make_interactive_response(x_M: int, k: int, challenge: int, q: int) -> int:
 
 
 def verify_interactive_login(R: int, z: int, e: int, X_M: int, p: int, q: int, g: int) -> bool:
-    """TODO: check group element and g^z = R * X_M^e mod p."""
-    raise NotImplementedError
+    """Accept iff R and X_M are group elements, z is in 0..q-1 and
+    g^z = R * X_M^e mod p."""
+    if not (is_valid_element(R) and is_valid_element(X_M)):
+        return False
+    if not all(type(v) is int for v in (z, e)) or not 0 <= z < q or e < 0:
+        return False
+    return pow(g, z, p) == R * pow(X_M, e, p) % p
+
+
+def verify_noninteractive_login(name: str, R: int, z: int, N: int, X_M: int,
+                                p: int, q: int, g: int) -> bool:
+    """Same check as the interactive one, but e = H("login", name, X_M, R, N).
+
+    Whether N is fresh and unused is the server's job: this function only
+    checks the proof. Invalid R or X_M are rejected before H sees them.
+    """
+    if not (is_valid_element(R) and is_valid_element(X_M)):
+        return False
+    e = H("login", name, X_M, R, N, q=q)
+    return verify_interactive_login(R, z, e, X_M, p, q, g)
 
 
 def make_noninteractive_response(name: str, x_M: int, X_M: int, N: int,
