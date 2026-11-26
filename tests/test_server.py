@@ -89,8 +89,7 @@ class Peer:
         key = key or self.identity.private_key
         sig = key.sign(canonical_json(request_transcript(GROUP, name, seq, "spend", body)),
                        ec.ECDSA(hashes.SHA256())).hex()
-        return {"op": "request", "request": {"group": GROUP, "name": name, "seq": seq,
-                                             "op": "spend", "body": body, "sig": sig}}
+        return {"op": "request", "request": {"seq": seq, "op": "spend", "body": body, "sig": sig}}
 
 
 class ServerTestCase(unittest.TestCase):
@@ -139,6 +138,39 @@ class MemberClientTests(ServerTestCase):
         self.assertFalse(peer.register(X2))
         self.assertTrue(peer.login_interactive(x1))   # the first key still works
         self.assertFalse(peer.login_interactive(x2))  # the second never took
+
+
+class PlainFrameTests(ServerTestCase):
+    def test_secure_server_refuses_plain_frames(self):
+        peer = self.connect(self.identity())
+        framing.send_json(peer.sock, {"op": "register", "X_M": 4})
+        self.assertTrue(peer.closed_by_server())
+        self.assertIn("unexpected counter", self.log_text())
+
+
+class NoEncryptionTests(ServerTestCase):
+    weak = "no-encryption"
+
+    def test_register_login_and_spend_work_in_plain_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = member.MemberStore(Path(directory), "M1")
+            client = member.MemberClient(self.identity(), store, "127.0.0.1", self.server.port,
+                                         Log(), member.NO_ENCRYPTION)
+            with client:
+                self.assertTrue(client.register())
+                self.assertTrue(client.login_interactive())
+                self.assertTrue(client.login_noninteractive())
+                self.assertTrue(client.send_request("spend", {"amount": 5, "reason": "x"}))
+        self.assertEqual(self.server.state.ledger[0]["body"], {"amount": 5, "reason": "x"})
+        self.assertIn("PLAIN frame received", self.log_text())
+        self.assertIn("PLAIN frame sent", self.log_text())
+
+    def test_unreadable_plain_frame_closes_the_connection(self):
+        sock = socket.create_connection(("127.0.0.1", self.server.port), timeout=5)
+        self.addCleanup(sock.close)
+        member.do_handshake(sock, self.identity(), Log())
+        sock.sendall((5).to_bytes(4, "big") + b"nojso")
+        self.assertIsNone(framing.recv_json(sock))
 
 
 class HandshakeTests(ServerTestCase):
@@ -349,6 +381,25 @@ class RequestTests(ServerTestCase):
         self.assertEqual(self.server.state.ledger[0]["seq"], 1)
         self.assertIn("ACCEPTED", self.log_text())
 
+    def test_ledger_entry_has_group_and_session_name(self):
+        self.assertTrue(self.ok(self.peer.request(1)))
+        entry = self.server.state.ledger[0]
+        self.assertEqual((entry["group"], entry["name"]), (GROUP, "M1"))
+
+    def test_op_with_newline_cannot_fake_a_log_line(self):
+        message = self.peer.request(1)
+        message["request"]["op"] = "x\nM2: request seq=9 -> ACCEPTED, added to ledger"
+        self.assertFalse(self.ok(message))
+        request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
+        self.assertEqual(len(request_lines), 1)  # the real line; the newline made no second one
+
+    def test_seq_with_newline_cannot_fake_a_log_line(self):
+        message = self.peer.request(1)
+        message["request"]["seq"] = "9\nM2: request seq=9 -> ACCEPTED, added to ledger"
+        self.assertFalse(self.ok(message))
+        request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
+        self.assertEqual(len(request_lines), 1)
+
     def test_tampered_body_rejected(self):
         message = self.peer.request(1, body={"amount": 10})
         message["request"]["body"] = {"amount": 99999}
@@ -371,8 +422,26 @@ class RequestTests(ServerTestCase):
     def test_request_signed_by_another_key_rejected(self):
         self.assertFalse(self.ok(self.peer.request(1, key=certificates.generate_private_key())))
 
-    def test_request_naming_another_member_rejected(self):
+    def test_request_signed_for_another_name_rejected(self):
         self.assertFalse(self.ok(self.peer.request(1, name="M2")))
+
+    def test_request_signed_for_another_group_rejected(self):
+        message = self.peer.request(1)
+        transcript = request_transcript("1-2", "M1", 1, "spend", {"amount": 10})
+        message["request"]["sig"] = self.me.private_key.sign(
+            canonical_json(transcript), ec.ECDSA(hashes.SHA256())).hex()
+        self.assertFalse(self.ok(message))
+
+    def test_request_with_group_or_name_fields_rejected(self):
+        for extra in ({"group": GROUP}, {"name": "M1"}):
+            message = self.peer.request(1)
+            message["request"].update(extra)
+            self.assertFalse(self.ok(message), extra)
+
+    def test_handout_shape_request_accepted(self):
+        message = self.peer.request(1)
+        self.assertEqual(set(message["request"]), {"op", "seq", "body", "sig"})
+        self.assertTrue(self.ok(message))
 
     def test_request_before_login_rejected(self):
         fresh = self.connect(self.identity("M2"))
