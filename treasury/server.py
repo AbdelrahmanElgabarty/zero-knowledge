@@ -66,6 +66,9 @@ def signature_ok(public_key, transcript: list, signature_hex) -> bool:
     return True
 
 
+MAX_OUTSTANDING_NONCES = 10_000
+
+
 class NonceBook:
     """The nonces N handed out for non-interactive login.
 
@@ -76,7 +79,7 @@ class NonceBook:
 
     def __init__(self, weak: str | None = None):
         self.weak = weak
-        self.outstanding = set()
+        self.outstanding = {}   # issued, unused N; a dict keeps insertion order
         self.fixed = secrets.randbits(128)
         self.lock = threading.Lock()
 
@@ -89,7 +92,10 @@ class NonceBook:
             while True:
                 N = secrets.randbits(128)
                 if N not in self.outstanding:
-                    self.outstanding.add(N)
+                    self.outstanding[N] = True
+                    if len(self.outstanding) > MAX_OUTSTANDING_NONCES:
+                        # Nonces that were asked for but never used: drop the oldest.
+                        del self.outstanding[next(iter(self.outstanding))]
                     return N
 
     def consume(self, N: int) -> bool:
@@ -98,7 +104,7 @@ class NonceBook:
             return True
         with self.lock:
             if N in self.outstanding:
-                self.outstanding.remove(N)
+                del self.outstanding[N]
                 return True
             return False
 
@@ -167,6 +173,7 @@ class Server:
         self.state = ServerState(weak)
         self.listener = socket.create_server((host, port))
         self.port = self.listener.getsockname()[1]
+        self.closed = False
 
     # --- accepting connections -------------------------------------------------
 
@@ -175,12 +182,17 @@ class Server:
         while True:
             try:
                 conn, address = self.listener.accept()
-            except OSError:
-                return  # close() was called
+            except OSError as exc:
+                if self.closed:
+                    return
+                # A failed accept (for example too many open files) must not stop the server.
+                self.log.warning("accept failed: %s", exc)
+                continue
             threading.Thread(target=self.serve_connection, args=(conn, address),
                              daemon=True).start()
 
     def close(self) -> None:
+        self.closed = True
         self.listener.close()
 
     def serve_connection(self, conn: socket.socket, address) -> None:

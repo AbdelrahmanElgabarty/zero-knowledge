@@ -9,7 +9,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from treasury import certificates, framing, member
+from treasury import certificates, framing, member, server
 from treasury.config import G, GROUP, P, Q
 from treasury.encoding import canonical_json
 from treasury.login import (
@@ -393,6 +393,14 @@ class NonceBookTests(unittest.TestCase):
         self.assertFalse(book.consume(N))
         self.assertFalse(book.consume(N + 1))
         self.assertNotEqual(book.issue(), book.issue())
+
+    def test_unused_nonces_are_capped_and_oldest_dropped(self):
+        book = NonceBook()
+        first = book.issue()
+        for _ in range(server.MAX_OUTSTANDING_NONCES):
+            book.issue()
+        self.assertEqual(len(book.outstanding), server.MAX_OUTSTANDING_NONCES)
+        self.assertFalse(book.consume(first))
 
     def test_weak_nonce_books_do_the_opposite(self):
         fixed = NonceBook("fixed-nonce")
