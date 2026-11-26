@@ -49,9 +49,9 @@ class HandshakeError(Exception):
     """The peer could not be authenticated; the connection is closed."""
 
 
-def describe(message) -> str:
-    """A short text of a plain message, for the log."""
-    return repr(message)[:200]
+def op_of(message) -> str:
+    """The op of a message for the log, without printing its (possibly huge) values."""
+    return str(message.get("op"))[:30] if isinstance(message, dict) else "?"
 
 
 def parse_hex(value, max_digits: int):
@@ -208,7 +208,8 @@ class Server:
         with conn:
             try:
                 session = self.handshake(conn)
-                self.log.info("%s: connected, secure channel up", session.name)
+                self.log.info("%s: connected%s", session.name,
+                              "" if self.weak == NO_ENCRYPTION else ", secure channel up")
                 self.message_loop(conn, session)
             except HandshakeError as exc:
                 self.log.warning("handshake REFUSED from %s: %s", address[1], exc)
@@ -281,14 +282,14 @@ class Server:
         if self.weak == NO_ENCRYPTION:
             message = recv_json(conn)
             if message is not None:
-                self.log.warning("%s: PLAIN frame received: %s", session.name, describe(message))
+                self.log.warning("%s: PLAIN frame received, op=%s", session.name, op_of(message))
             return message
         frame = recv_bytes(conn)
         return None if frame is None else json.loads(session.channel.decrypt(frame))
 
     def send(self, conn: socket.socket, session: Session, reply: dict) -> None:
         if self.weak == NO_ENCRYPTION:
-            self.log.warning("%s: PLAIN frame sent: %s", session.name, describe(reply))
+            self.log.warning("%s: PLAIN frame sent, op=%s", session.name, reply["op"])
             send_json(conn, reply)
         else:
             payload = json.dumps(reply, separators=(",", ":")).encode()
