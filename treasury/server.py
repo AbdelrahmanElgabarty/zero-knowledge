@@ -129,10 +129,10 @@ class ServerState:
     def accept_request(self, name: str, public_key, request: dict) -> bool:
         """Verify and record one request; check and update of seq are one step."""
         with self.lock:
-            if not verify_request(public_key, request, self.last_seq.get(name, 0)):
+            if not verify_request(public_key, name, request, self.last_seq.get(name, 0)):
                 return False
             self.last_seq[name] = request["seq"]
-            self.ledger.append(request)
+            self.ledger.append({"name": name, **request})
             return True
 
 
@@ -359,13 +359,9 @@ class Server:
         if not session.logged_in:
             self.log.warning("%s: request REJECTED: not logged in", session.name)
             return {"op": "request-result", "ok": False}
-        seq = request.get("seq") if isinstance(request, dict) else None
-        if not isinstance(request, dict) or request.get("name") != session.name:
-            ok = False
-        else:
-            ok = self.state.accept_request(session.name, session.public_key, request)
-        self.log.info("%s: request seq=%s op=%s -> %s", session.name, seq,
-                      request.get("op") if isinstance(request, dict) else None,
+        ok = self.state.accept_request(session.name, session.public_key, request)
+        seq, op = (request.get("seq"), request.get("op")) if isinstance(request, dict) else (None, None)
+        self.log.info("%s: request seq=%s op=%s -> %s", session.name, seq, op,
                       "ACCEPTED, added to ledger" if ok else "REJECTED")
         return {"op": "request-result", "ok": ok}
 

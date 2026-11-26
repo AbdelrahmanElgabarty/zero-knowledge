@@ -89,8 +89,7 @@ class Peer:
         key = key or self.identity.private_key
         sig = key.sign(canonical_json(request_transcript(GROUP, name, seq, "spend", body)),
                        ec.ECDSA(hashes.SHA256())).hex()
-        return {"op": "request", "request": {"group": GROUP, "name": name, "seq": seq,
-                                             "op": "spend", "body": body, "sig": sig}}
+        return {"op": "request", "request": {"seq": seq, "op": "spend", "body": body, "sig": sig}}
 
 
 class ServerTestCase(unittest.TestCase):
@@ -371,8 +370,26 @@ class RequestTests(ServerTestCase):
     def test_request_signed_by_another_key_rejected(self):
         self.assertFalse(self.ok(self.peer.request(1, key=certificates.generate_private_key())))
 
-    def test_request_naming_another_member_rejected(self):
+    def test_request_signed_for_another_name_rejected(self):
         self.assertFalse(self.ok(self.peer.request(1, name="M2")))
+
+    def test_request_signed_for_another_group_rejected(self):
+        message = self.peer.request(1)
+        transcript = request_transcript("1-2", "M1", 1, "spend", {"amount": 10})
+        message["request"]["sig"] = self.me.private_key.sign(
+            canonical_json(transcript), ec.ECDSA(hashes.SHA256())).hex()
+        self.assertFalse(self.ok(message))
+
+    def test_request_with_group_or_name_fields_rejected(self):
+        for extra in ({"group": GROUP}, {"name": "M1"}):
+            message = self.peer.request(1)
+            message["request"].update(extra)
+            self.assertFalse(self.ok(message), extra)
+
+    def test_handout_shape_request_accepted(self):
+        message = self.peer.request(1)
+        self.assertEqual(set(message["request"]), {"op", "seq", "body", "sig"})
+        self.assertTrue(self.ok(message))
 
     def test_request_before_login_rejected(self):
         fresh = self.connect(self.identity("M2"))

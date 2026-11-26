@@ -353,7 +353,7 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual([set(m) for m in self.server.messages], [
             {"op", "X_M"}, {"op", "R"}, {"op", "z"}, {"op"}, {"op", "R", "z"}, {"op", "request"}])
         self.assertEqual(set(self.server.messages[-1]["request"]),
-                         {"group", "name", "seq", "op", "body", "sig"})
+                         {"seq", "op", "body", "sig"})
         everything = json.dumps(self.server.messages) + "\n".join(self.log.lines)
         self.assertNotIn(format(x_M, "x"), everything)
         self.assertNotIn(str(x_M), everything)
