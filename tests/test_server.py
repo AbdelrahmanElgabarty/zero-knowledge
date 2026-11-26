@@ -140,6 +140,39 @@ class MemberClientTests(ServerTestCase):
         self.assertFalse(peer.login_interactive(x2))  # the second never took
 
 
+class PlainFrameTests(ServerTestCase):
+    def test_secure_server_refuses_plain_frames(self):
+        peer = self.connect(self.identity())
+        framing.send_json(peer.sock, {"op": "register", "X_M": 4})
+        self.assertTrue(peer.closed_by_server())
+        self.assertIn("unexpected counter", self.log_text())
+
+
+class NoEncryptionTests(ServerTestCase):
+    weak = "no-encryption"
+
+    def test_register_login_and_spend_work_in_plain_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = member.MemberStore(Path(directory), "M1")
+            client = member.MemberClient(self.identity(), store, "127.0.0.1", self.server.port,
+                                         Log(), member.NO_ENCRYPTION)
+            with client:
+                self.assertTrue(client.register())
+                self.assertTrue(client.login_interactive())
+                self.assertTrue(client.login_noninteractive())
+                self.assertTrue(client.send_request("spend", {"amount": 5, "reason": "x"}))
+        self.assertEqual(self.server.state.ledger[0]["body"], {"amount": 5, "reason": "x"})
+        self.assertIn("PLAIN frame received", self.log_text())
+        self.assertIn("PLAIN frame sent", self.log_text())
+
+    def test_unreadable_plain_frame_closes_the_connection(self):
+        sock = socket.create_connection(("127.0.0.1", self.server.port), timeout=5)
+        self.addCleanup(sock.close)
+        member.do_handshake(sock, self.identity(), Log())
+        sock.sendall((5).to_bytes(4, "big") + b"nojso")
+        self.assertIsNone(framing.recv_json(sock))
+
+
 class HandshakeTests(ServerTestCase):
     def refused(self, identity, weak=None):
         try:

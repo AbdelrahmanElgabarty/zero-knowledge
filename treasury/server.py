@@ -35,7 +35,10 @@ from .login import verify_interactive_login, verify_noninteractive_login
 from .requests import verify_request
 
 # The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
-SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no-nonce"}
+# "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
+NO_ENCRYPTION = "no-encryption"
+SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no-nonce",
+                     NO_ENCRYPTION}
 
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 LOWER_HEX = re.compile(r"[0-9a-f]+")
@@ -44,6 +47,11 @@ ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be va
 
 class HandshakeError(Exception):
     """The peer could not be authenticated; the connection is closed."""
+
+
+def describe(message) -> str:
+    """A short text of a plain message, for the log."""
+    return repr(message)[:200]
 
 
 def parse_hex(value, max_digits: int):
@@ -263,12 +271,28 @@ class Server:
     # --- encrypted messages ----------------------------------------------------
 
     def message_loop(self, conn: socket.socket, session: Session) -> None:
-        while (frame := recv_bytes(conn)) is not None:
-            message = json.loads(session.channel.decrypt(frame))
+        while (message := self.receive(conn, session)) is not None:
             if not isinstance(message, dict) or not isinstance(message.get("op"), str):
                 raise ProtocolError("message is not an object with an op")
-            reply = self.answer(session, message)
-            send_bytes(conn, session.channel.encrypt(json.dumps(reply, separators=(",", ":")).encode()))
+            self.send(conn, session, self.answer(session, message))
+
+    def receive(self, conn: socket.socket, session: Session):
+        """The next message, or None when the member hung up."""
+        if self.weak == NO_ENCRYPTION:
+            message = recv_json(conn)
+            if message is not None:
+                self.log.warning("%s: PLAIN frame received: %s", session.name, describe(message))
+            return message
+        frame = recv_bytes(conn)
+        return None if frame is None else json.loads(session.channel.decrypt(frame))
+
+    def send(self, conn: socket.socket, session: Session, reply: dict) -> None:
+        if self.weak == NO_ENCRYPTION:
+            self.log.warning("%s: PLAIN frame sent: %s", session.name, describe(reply))
+            send_json(conn, reply)
+        else:
+            payload = json.dumps(reply, separators=(",", ":")).encode()
+            send_bytes(conn, session.channel.encrypt(payload))
 
     def answer(self, session: Session, message: dict) -> dict:
         handlers = {
@@ -370,7 +394,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Treasury server")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=SERVER_PORT)
-    parser.add_argument("--weak", choices=sorted(WEAKNESS_NAMES))
+    parser.add_argument("--weak", choices=sorted(WEAKNESS_NAMES | {NO_ENCRYPTION}))
     parser.add_argument("--key-dir", type=Path, default=program_dir("server"),
                         help="folder with private_key.pem and cert.json")
     parser.add_argument("--founder-pub", type=Path, default=None,
