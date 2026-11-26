@@ -1,4 +1,5 @@
-import pytest
+import unittest
+from unittest import mock
 
 from treasury import config
 
@@ -48,30 +49,35 @@ def _floor_pi_times_2_pow(bits: int) -> int:
     return pi_scaled >> guard
 
 
-def test_group_is_valid():
-    config.validate_group()  # raises if unsorted / malformed
+class ConfigTests(unittest.TestCase):
+    def test_group_is_valid(self):
+        config.validate_group()  # raises if unsorted / malformed
+
+    def test_group_rejects_unsorted(self):
+        with mock.patch.object(config, "GROUP", "16007284-16006612"):
+            with self.assertRaises(RuntimeError):
+                config.validate_group()
+
+    def test_p_matches_rfc3526_group14_formula(self):
+        expected = (2**2048 - 2**1984 - 1
+                    + 2**64 * (_floor_pi_times_2_pow(1918) + 124476))
+        self.assertEqual(config.P, expected)
+
+    def test_p_and_q_are_prime_and_g_has_order_q(self):
+        self.assertEqual(config.P.bit_length(), 2048)
+        self.assertEqual(config.Q, (config.P - 1) // 2)
+        self.assertTrue(_is_probable_prime(config.P))
+        self.assertTrue(_is_probable_prime(config.Q))
+        self.assertEqual(config.G, 4)
+        self.assertEqual(pow(config.G, config.Q, config.P), 1)
+
+    def test_lowercase_aliases_match(self):
+        self.assertEqual((config.p, config.q, config.g),
+                         (config.P, config.Q, config.G))
+
+    def test_member_names_follow_n(self):
+        self.assertEqual(config.member_names(4), ["M1", "M2", "M3", "M4"])
 
 
-def test_group_rejects_unsorted(monkeypatch):
-    monkeypatch.setattr(config, "GROUP", "16007284-16006612")
-    with pytest.raises(RuntimeError):
-        config.validate_group()
-
-
-def test_p_matches_rfc3526_group14_formula():
-    expected = (2**2048 - 2**1984 - 1
-                + 2**64 * (_floor_pi_times_2_pow(1918) + 124476))
-    assert config.P == expected
-
-
-def test_p_and_q_are_prime_and_g_has_order_q():
-    assert config.P.bit_length() == 2048
-    assert config.Q == (config.P - 1) // 2
-    assert _is_probable_prime(config.P)
-    assert _is_probable_prime(config.Q)
-    assert config.G == 4
-    assert pow(config.G, config.Q, config.P) == 1
-
-
-def test_member_names_follow_n():
-    assert config.member_names(4) == ["M1", "M2", "M3", "M4"]
+if __name__ == "__main__":
+    unittest.main()

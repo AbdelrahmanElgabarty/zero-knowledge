@@ -48,6 +48,11 @@ P = int("".join(_P_HEX.split()), 16)
 Q = (P - 1) // 2
 G = 4
 
+# Lowercase aliases: other modules (member.py, ...) read config.p / config.q / config.g
+p = P
+q = Q
+g = G
+
 # Certificates expire on this date unless founder.py is told otherwise.
 DEFAULT_CERT_EXPIRES = "2026-12-31"
 
