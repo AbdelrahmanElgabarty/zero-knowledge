@@ -1,0 +1,23 @@
+founder  08:46:52  setup requested for GROUP 16003070-16006612-16007284-16008929, threshold t=3, n=4
+founder  08:46:52  founder key pair created, public key hash ce82d6d8 (private key stays in runtime/founder; public key also at runtime/founder.pub)
+founder  08:46:52  issued certificate to server: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash bebc989c, sig 30450221, written to runtime/server
+founder  08:46:52  issued certificate to M1: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash ed434f10, sig 30460221, written to runtime/M1
+founder  08:46:52  issued certificate to M2: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 1ea80d75, sig 30450221, written to runtime/M2
+founder  08:46:52  issued certificate to M3: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 7d7b8a8c, sig 30450220, written to runtime/M3
+founder  08:46:52  issued certificate to M4: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 67373ea2, sig 30450220, written to runtime/M4
+founder  08:46:52  TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets
+founder  08:48:19  setup requested for GROUP 16003070-16006612-16007284-16008929, threshold t=3, n=4
+founder  08:48:19  reset: deleted old folder runtime/M1
+founder  08:48:19  reset: deleted old folder runtime/M2
+founder  08:48:19  reset: deleted old folder runtime/M3
+founder  08:48:19  reset: deleted old folder runtime/M4
+founder  08:48:19  reset: deleted old folder runtime/founder
+founder  08:48:19  reset: deleted old folder runtime/server
+founder  08:48:19  reset: deleted old runtime/founder.pub
+founder  08:48:19  founder key pair created, public key hash 943083b6 (private key stays in runtime/founder; public key also at runtime/founder.pub)
+founder  08:48:19  issued certificate to server: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 7d48568e, sig 30440220, written to runtime/server
+founder  08:48:19  issued certificate to M1: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 2b1de024, sig 30450221, written to runtime/M1
+founder  08:48:19  issued certificate to M2: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash dd6c81b6, sig 30450220, written to runtime/M2
+founder  08:48:19  issued certificate to M3: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash a1ee47a9, sig 30440220, written to runtime/M3
+founder  08:48:19  issued certificate to M4: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash c9792428, sig 30440220, written to runtime/M4
+founder  08:48:19  TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets
