@@ -230,13 +230,23 @@ class WeakHandshakeTests(ServerTestCase):
     def test_member_signature_is_not_checked_in_weak_mode(self):
         identity = self.identity()
         identity.private_key = certificates.generate_private_key()
-        peer = self.connect(identity)
+        peer = self.connect(identity, member.UNSIGNED_HANDSHAKE)
         self.assertTrue(peer.register(register_login_secret("M1", P, Q, G)[1]))
         self.assertIn("NOT checked (weak)", self.log_text())
 
     def test_unsigned_member_is_accepted_in_weak_mode(self):
         peer = self.connect(self.identity(), member.UNSIGNED_HANDSHAKE)
         self.assertTrue(peer.register(register_login_secret("M1", P, Q, G)[1]))
+
+    def test_server_does_not_sign_step_2_in_weak_mode(self):
+        peer = self.connect(self.identity(), member.UNSIGNED_HANDSHAKE)
+        self.assertTrue(peer.register(register_login_secret("M1", P, Q, G)[1]))  # server logged step 2
+        self.assertIn("sig=(none)", self.log_text())
+
+    def test_secure_member_refuses_the_unsigned_server(self):
+        with self.assertRaises(member.HandshakeError) as caught:
+            self.connect(self.identity())
+        self.assertIn("server signature MISSING", str(caught.exception))
 
 
 class UnsignedMemberTests(ServerTestCase):

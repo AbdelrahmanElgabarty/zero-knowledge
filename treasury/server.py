@@ -245,12 +245,15 @@ class Server:
         y = generate_p256_keypair()  # fresh for this connection only
         try:
             Y_hex = public_key_to_hex(y.public_key())
-            server_sig = self.identity.private_key.sign(
-                canonical_json(["hs-server", GROUP, name, X_hex, Y_hex]),
-                ec.ECDSA(hashes.SHA256())).hex()
+            if self.weak == "unsigned-handshake":
+                server_sig = ""  # weak mode: nobody signs the handshake
+            else:
+                server_sig = self.identity.private_key.sign(
+                    canonical_json(["hs-server", GROUP, name, X_hex, Y_hex]),
+                    ec.ECDSA(hashes.SHA256())).hex()
             send_json(conn, {"cert": self.identity.certificate, "Y": Y_hex, "sig": server_sig})
             self.log.info("%s: sent server certificate, Y=%s sig=%s",
-                          name, short(Y_hex), short(server_sig))
+                          name, short(Y_hex), short(server_sig) or "(none)")
 
             reply = recv_json(conn)
             if not isinstance(reply, dict):
