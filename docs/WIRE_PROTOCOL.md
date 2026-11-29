@@ -9,7 +9,7 @@ answers. The server listens on `127.0.0.1:5050`.
   by that many bytes (`treasury/framing.py`). Plain frames hold JSON
   (`send_json` / `recv_json`). Encrypted frames hold raw bytes
   (`send_bytes` / `recv_bytes`).
-- **Numbers.** `X_M` is a JSON integer. `R`, `z`, `e` and `N` are lowercase hex
+- **Numbers.** `X_M`, `R`, `z`, `e` and `N` are lowercase hex
   strings without `0x`. `X`, `Y` (P-256 points) are hex of the uncompressed
   point. Signatures are hex of the DER ECDSA signature (SHA-256).
 - **Signed bytes.** Everything signed or hashed is
@@ -57,7 +57,7 @@ the connection. Every message below gets exactly one reply.
 ### register
 
 ```
-member -> {"op": "register", "X_M": <int>}
+member -> {"op": "register", "X_M": "<lowercase hex>"}
 server -> {"op": "register-result", "ok": true|false}
 ```
 

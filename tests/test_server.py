@@ -69,7 +69,7 @@ class Peer:
             return True
 
     def register(self, X_M):
-        return self.ask({"op": "register", "X_M": X_M})["ok"]
+        return self.ask({"op": "register", "X_M": format(X_M, "x")})["ok"]
 
     def login_interactive(self, x_M):
         k, R = make_interactive_commitment(P, Q, G)
@@ -143,7 +143,7 @@ class MemberClientTests(ServerTestCase):
 class PlainFrameTests(ServerTestCase):
     def test_secure_server_refuses_plain_frames(self):
         peer = self.connect(self.identity())
-        framing.send_json(peer.sock, {"op": "register", "X_M": 4})
+        framing.send_json(peer.sock, {"op": "register", "X_M": "4"})
         self.assertTrue(peer.closed_by_server())
         self.assertIn("unexpected counter", self.log_text())
 
@@ -249,6 +249,16 @@ class WeakHandshakeTests(ServerTestCase):
         self.assertIn("server signature MISSING", str(caught.exception))
 
 
+class RegisterEncodingTests(ServerTestCase):
+    def test_x_m_must_be_lowercase_hex(self):
+        X_M = register_login_secret("M1", P, Q, G)[1]
+        for bad in (X_M, format(X_M, "X"), "0x" + format(X_M, "x")):
+            peer = self.connect(self.identity())
+            self.assertFalse(peer.ask({"op": "register", "X_M": bad})["ok"], bad)
+        peer = self.connect(self.identity())
+        self.assertTrue(peer.register(X_M))  # nothing was stored by the refusals
+
+
 class UnsignedMemberTests(ServerTestCase):
     def test_unsigned_member_is_refused_by_the_secure_server(self):
         peer = self.connect(self.identity(), member.UNSIGNED_HANDSHAKE)
@@ -327,8 +337,9 @@ class LoginTests(ServerTestCase):
 
     def test_invalid_group_element_X_M_rejected_at_registration(self):
         other = self.connect(self.identity("M2"))
-        for bad in (1, 0, P - 1, 11, "4", None, -4, 4.0, True):
-            self.assertFalse(other.register(bad), bad)
+        for bad in (1, 0, P - 1, 11, "0x4", None, -4, 4.0, True):
+            wire = format(bad, "x") if isinstance(bad, int) else bad
+            self.assertFalse(other.ask({"op": "register", "X_M": wire})["ok"], bad)
         self.assertTrue(other.register(self.X_M))  # a valid element is accepted
 
     def test_malformed_hex_rejected_without_crash(self):

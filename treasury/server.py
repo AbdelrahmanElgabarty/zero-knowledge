@@ -315,8 +315,8 @@ class Server:
         return handler(session, message)
 
     def on_register(self, session: Session, message: dict) -> dict:
-        X_M = message.get("X_M")
-        if not is_valid_element(X_M):
+        X_M = parse_hex(message.get("X_M"), 512)  # lowercase hex, at most 2048 bits
+        if X_M is None or not is_valid_element(X_M):
             self.log.warning("%s: register REFUSED: X_M is not a group element", session.name)
             return {"op": "register-result", "ok": False}
         ok = self.state.register(session.name, X_M)
