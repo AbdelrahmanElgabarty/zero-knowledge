@@ -1,0 +1,11 @@
+M1       08:48:41  WEAK MODE: unsigned-handshake
+M1       08:48:41  connected to 127.0.0.1:6000
+M1       08:48:41  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=04d37edf
+M1       08:48:41  handshake: server certificate OK (group 16003070-16006612-16007284-16008929)
+M1       08:48:41  handshake: Y=04eb3de4 accepted WITHOUT a server signature (weak)
+M1       08:48:41  handshake: sent our signature sig=(none)
+M1       08:48:41  channel: session keys derived, AES-256-GCM on
+M1       08:48:41  register M1: X_M=a8a4d654 accepted
+M1       08:48:41  login (interactive): sending R=5fbc80d8
+M1       08:48:41  connection closed
+M1       08:48:41  server closed the connection

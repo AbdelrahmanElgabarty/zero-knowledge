@@ -1,0 +1,15 @@
+mallory  08:48:36  [A1] Mallory listening on 127.0.0.1:6000 (group=16003070-16006612-16007284-16008929), will impersonate whoever connects to the real server at 127.0.0.1:5050
+mallory  08:48:41  === New connection from ('127.0.0.1', 61642) -- starting A1 MITM ===
+mallory  08:48:41  [A1][member-side] step 1 RECEIVED: name=M1 X=04d37edf cert_sig=30450221
+mallory  08:48:41  [A1][server-side] step 1 SENT (impersonating M1): X_mallory=04754a0d
+mallory  08:48:41  [A1][server-side] step 2 RECEIVED from REAL server: cert_name=server Y=046a3d24 sig=30450221 (this certificate is genuine)
+mallory  08:48:41  [A1][member-side] step 2 SENT to M1: real server cert + Y_mallory=04eb3de4 + EMPTY signature -- this is the forgery
+mallory  08:48:41  [A1][member-side] step 3 RECEIVED from M1: sig=(empty)
+mallory  08:48:41  [A1][server-side] step 3 SENT to real server: EMPTY signature (works only because the server is weak)
+mallory  08:48:41  [A1] Both fake handshakes complete for M1. Two independent AES-256-GCM channels established -- M1 and the real server each believe they're talking directly to each other.
+mallory  08:48:41  [A1][PLAINTEXT] M1 -> Mallory -> server | op=register | full={'op': 'register', 'X_M': 21289319501794134699937102330943704876708757757194144038983958443819748364572461677184845133330552806558920760825605056649032392819035590887618682932579371634890809458818202793241980062889404532887515524672431221372400574572935135173832873469162808656698529718035922707457166276368473901995834069936902261887616735784345017527098043851564106768768171603860588442335378476226305182546002610738658275427409704230362059612039233336065940413574136708699080178255000239074272253200576671182075819058608357369430003611488318217447549763283024308824761612109097533210656042744703207391432541192224348127878730283932342239425}
+mallory  08:48:41  [A1][REPLAY] resending frame #1 verbatim (same nonce, same ciphertext) -- expect the receiver to close the connection on the repeated counter
+mallory  08:48:41  [A1][PLAINTEXT] server -> Mallory -> M1 | op=register-result | full={'op': 'register-result', 'ok': True}
+mallory  08:48:41  [A1] server -> Mallory -> M1: peer closed the connection
+mallory  08:48:41  [A1] M1 -> Mallory -> server: peer closed the connection
+mallory  08:48:41  === Connection from ('127.0.0.1', 61642) finished ===

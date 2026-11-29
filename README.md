@@ -53,3 +53,22 @@ pip install -r requirements.txt
 ```
 
 Commands for running each program, milestone, and attack will be added here by **D** once each piece is working — this section is intentionally incomplete until then.
+
+## A1 — MITM on the unsigned handshake
+
+python -m treasury.founder --reset --n 4
+python -m treasury.server --weak unsigned-handshake
+python -m treasury.mallory --attack A1 --weak unsigned-handshake
+python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake
+
+# tamper check (shows a signed request can't be altered even in weak mode)
+python -m treasury.mallory --attack A1 --weak unsigned-handshake --tamper-field amount --tamper-value 5000
+
+# secure mode (drop --weak from server and member only)
+python -m treasury.founder --reset --n 4
+python -m treasury.server
+python -m treasury.mallory --attack A1 --weak unsigned-handshake
+python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza
+
+# capture 6 (replayed frame) -- resend the first member->server frame verbatim
+python -m treasury.mallory --attack A1 --weak unsigned-handshake --replay-nth 1
