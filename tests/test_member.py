@@ -51,6 +51,12 @@ def sign(key, value):
     return key.sign(canonical_json(value), ec.ECDSA(hashes.SHA256())).hex()
 
 
+def send_ignoring_hang_up(sock, data):
+    """sendall that stops quietly if the other side has closed."""
+    with contextlib.suppress(OSError):
+        sock.sendall(data)
+
+
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         self.server_key, self.member_key = generate_p256_keypair(), generate_p256_keypair()
@@ -140,9 +146,20 @@ class HandshakeTests(unittest.TestCase):
                 ours, theirs = socket.socketpair()
                 with ours, theirs:
                     ours.settimeout(5)
-                    theirs.sendall(len(payload).to_bytes(4, "big") + payload)
+                    theirs.settimeout(5)
+                    # The frame is far bigger than a socket pair holds on some
+                    # systems (about 16 KB on macOS), so it is sent from its own
+                    # thread while the member reads; sent first, it would block
+                    # forever waiting for a reader.
+                    sender = threading.Thread(
+                        target=send_ignoring_hang_up,
+                        args=(theirs, len(payload).to_bytes(4, "big") + payload), daemon=True)
+                    sender.start()
                     with self.assertRaises((member.HandshakeError, ProtocolError)):
                         member.do_handshake(ours, self.identity, Log())
+                    ours.close()  # wakes the sender if the member stopped reading
+                    sender.join(5)
+                    self.assertFalse(sender.is_alive())
 
     def test_refused_certificate_stops_the_handshake(self):
         for weak in (None, member.UNSIGNED_HANDSHAKE):
