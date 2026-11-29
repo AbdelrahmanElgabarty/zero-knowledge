@@ -321,8 +321,7 @@ class MemberClient:
     def register(self) -> bool:
         """Send X_M. The server keeps the first X_M it receives for a name."""
         X_M = self.store.X_M
-        # A JSON integer, not hex: docs/WIRE_PROTOCOL.md and server.py require it.
-        result = self._exchange({"op": "register", "X_M": X_M}, "register-result")
+        result = self._exchange({"op": "register", "X_M": format(X_M, "x")}, "register-result")
         ok = result.get("ok") is True
         if ok:
             self.store.set_registered(True)

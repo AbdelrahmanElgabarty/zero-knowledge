@@ -26,6 +26,9 @@ def public_key_to_hex(public_key: ec.EllipticCurvePublicKey) -> str:
 
 def public_key_from_hex(point_hex: str) -> ec.EllipticCurvePublicKey:
     """Inverse of public_key_to_hex — parse a received X/Y back into a point."""
+    # The handout says hex of the UNCOMPRESSED point: 0x04 then x and y (65 bytes).
+    if not isinstance(point_hex, str) or len(point_hex) != 130 or point_hex[:2] != "04":
+        raise ValueError("not the hex of an uncompressed P-256 point")
     return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), bytes.fromhex(point_hex))
 
 

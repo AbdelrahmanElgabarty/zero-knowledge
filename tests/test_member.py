@@ -277,9 +277,11 @@ class RoundTripServer:
         if op == "register":
             first = self.registered is None
             if first:
-                # docs/WIRE_PROTOCOL.md: X_M is a JSON integer
-                assert type(m["X_M"]) is int and pow(m["X_M"], self.q, self.p) == 1
-                self.registered = m["X_M"]
+                # docs/WIRE_PROTOCOL.md: X_M is a lowercase hex string
+                assert isinstance(m["X_M"], str) and m["X_M"] == m["X_M"].lower()
+                X_M = int(m["X_M"], 16)
+                assert pow(X_M, self.q, self.p) == 1
+                self.registered = X_M
             return {"op": "register-result", "ok": first}
         if op == "login-interactive":
             self.R, self.e = int(m["R"], 16), secrets.randbits(128)
