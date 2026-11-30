@@ -7,7 +7,7 @@ python -m treasury.member --name Mi --keygen). Then ONE founder run creates
 the founder's own key pair and issues every certificate from the public keys
 the programs made:
 
-    python -m treasury.founder --n 4
+    python -m treasury.founder
 
 (Milestone 2, shares and vault, is added later.)
 """

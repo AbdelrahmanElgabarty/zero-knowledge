@@ -89,14 +89,19 @@ python -m treasury.member --name M3 --keygen
 
 # Terminal 6 (M4)
 python -m treasury.member --name M4 --keygen
+
+# Terminal 7 (M5)
+python -m treasury.member --name M5 --keygen
 ```
 
 **Step 3: the founder sets everything up once.** One run creates the founder's own P-256 key pair, reads each program's `public_key.pem`, and writes `cert.json` and `founder.pub` into each program's folder. If a public key is missing or is not a P-256 PEM key, it logs one line per program (with that program's `--keygen` command), writes no certificate at all, and exits with code 1; run the `--keygen` command, then step 3 again. Running step 3 again on an existing setup keeps the founder key pair and every program's keys, and issues new certificates.
 
 ```bash
 # Terminal 1 (founder)
-python -m treasury.founder --n 4
+python -m treasury.founder
 ```
+
+The threshold t and the number of members n are parameters, not fixed numbers in the code. The defaults are t = 3 and n = 5 (`--t 3 --n 5`); the examiner may ask for other values, for example `python -m treasury.founder --t 2 --n 4` after `--keygen` runs for the server and M1 to M4 only.
 
 **Step 4: run the server and the members.**
 
@@ -111,7 +116,7 @@ python -m treasury.member --name M1 --register --login interactive --spend 50 --
 python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
 ```
 
-Steps 1 to 3 are the **setup** used by every sequence below (the `--n 4` setup covers the server and M1 to M4). Step 4 brings up the server and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request. This covers the M1 "Show live" checklist (both login modes, signed requests in the ledger). Use `--login both` to run both login modes for one member.
+Steps 1 to 3 are the **setup** used by every sequence below (the setup covers the founder, the server, and M1 to M5). Step 4 brings up the server and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request. This covers the M1 "Show live" checklist (both login modes, signed requests in the ledger). Use `--login both` to run both login modes for one member.
 
 ### A1 — MITM on the unsigned handshake
 
