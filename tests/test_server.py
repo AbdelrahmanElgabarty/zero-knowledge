@@ -1,5 +1,6 @@
 """The server over real sockets, with real certificates and the real member handshake."""
 import json
+import re
 import socket
 import tempfile
 import threading
@@ -121,14 +122,20 @@ class MemberClientTests(ServerTestCase):
     """B's real MemberClient against this server."""
 
     def test_register_and_both_logins_work(self):
+        member_log = Log()
         with tempfile.TemporaryDirectory() as directory:
             store = member.MemberStore(Path(directory), "M1")
             client = member.MemberClient(self.identity(), store, "127.0.0.1",
-                                         self.server.port, Log())
+                                         self.server.port, member_log)
             with client:
                 self.assertTrue(client.register())
                 self.assertTrue(client.login_interactive())
                 self.assertTrue(client.login_noninteractive())
+        # The server's non-interactive login line shows N, R, e and z, and its e
+        # is the e the member computed.
+        values = re.search(r"non-interactive\): (N=\w{1,8} R=\w{1,8} e=\w{1,8} z=\w{1,8}): OK",
+                           "\n".join(member_log.lines)).group(1)
+        self.assertIn(f"M1: login (non-interactive): {values} -> OK", self.log_text())
 
     def test_second_registration_with_a_new_key_is_refused(self):
         peer = self.connect(self.identity())

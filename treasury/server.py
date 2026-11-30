@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS, WEAKNESS_NAMES, G, P, Q,
     program_dir, validate_group,
 )
-from .encoding import canonical_json, is_valid_element, sha256, short
+from .encoding import H, canonical_json, is_valid_element, sha256, short
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
@@ -395,8 +395,9 @@ class Server:
         X_M = self.state.registered[session.name]
         ok = verify_noninteractive_login(session.name, R, z, N, X_M, P, Q, G)
         session.logged_in = session.logged_in or ok
-        self.log.info("%s: login (non-interactive): N=%s R=%s z=%s -> %s", session.name,
-                      short(N), short(R), short(z), "OK" if ok else "FAILED")
+        e = H("login", session.name, X_M, R, N, q=Q)
+        self.log.info("%s: login (non-interactive): N=%s R=%s e=%s z=%s -> %s", session.name,
+                      short(N), short(R), short(e), short(z), "OK" if ok else "FAILED")
         return {"op": "login-result", "ok": ok}
 
     def on_request(self, session: Session, message: dict) -> dict:
