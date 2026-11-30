@@ -49,3 +49,6 @@ Source: `docs/WIRE_PROTOCOL.md`. Two groups are used. The handshake is ECDH on P
 6. **Non-interactive login:** member sends `login-noninteractive-start`, server sends `login-nonce` with N, member sends `login-noninteractive-proof` with R and z, where e = H("login", name, X_M, R, N). The server runs the same check and N works only once.
 7. **Signed request:** member sends `request` with {op, seq, body, sig}. The server accepts only if the member logged in on this connection, the signature is valid and seq is greater than the last accepted seq, then replies `request-result`.
 
+## 3. Attack A1
+
+**A1:** Mallory's goal is to impersonate the server to a member (man-in-the-middle). The weakness is the unsigned handshake, so she can put her own Y in the reply. The fix is that the server's step 2 signature is checked, and a member that receives none refuses with "server signature MISSING".
