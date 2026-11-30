@@ -36,3 +36,13 @@ Source: `docs/WIRE_PROTOCOL.md`. G is the curve base point, n its order, and all
 | request seq | member (increments) | member, server | each signed request | public |
 | request signature | member (signed with x_M) | member, server | each signed request | public |
 
+## 2. M1 message flow
+
+1. **Handshake msg 1** (member → server): X.
+2. **Handshake msg 2** (server → member): Y and the server's signature over the handshake. Both sides now compute the shared secret and derive the two session keys.
+3. **Handshake msg 3** (member → server): key confirmation under the session keys.
+4. **Registration:** member sends X_M; the founder issues a certificate binding the member's identity to X_M.
+5. **Interactive login:** member sends R; server replies with N (challenge e); member sends z; server accepts if z·G = R + e·X_M.
+6. **Non-interactive login:** same proof, but e is derived by hashing R and N, so the member sends (R, z) in one message.
+7. **Signed request:** member sends (seq, request, signature over x_M); server checks the signature with X_M and that seq is higher than the last seen.
+
