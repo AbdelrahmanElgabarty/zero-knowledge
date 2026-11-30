@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import config, framing
-from .certificates import verify_certificate
+from .certificates import PUBLIC_KEY_FILE, check_certificate, create_own_key_pair
 from .channel import (
     ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
     public_key_from_hex, public_key_to_hex,
@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
     WEAKNESS_NAMES, program_dir, validate_group,
 )
-from .encoding import H, canonical_json
+from .encoding import H, canonical_json, sha256, short_sig
 from .framing import ProtocolError, recv_json, send_json
 from .logging_utils import get_logger
 from .login import (
@@ -178,11 +178,20 @@ def _signature_ok(public_key, transcript: list, signature_hex) -> bool:
         return False
 
 
-def _certificate_ok(certificate, founder_public_key, expected_name: str) -> bool:
+def _certificate_check(certificate, founder_public_key, expected_name: str) -> tuple[bool, str]:
+    """(accepted, reason); the reason names the values involved, for the log."""
     try:
-        return verify_certificate(certificate, founder_public_key, expected_name)
+        return check_certificate(certificate, founder_public_key, expected_name)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return False  # wrong types inside the certificate
+        return False, "malformed certificate"  # wrong types inside the certificate
+
+
+def _wire_short(value) -> str:
+    """First 8 hex digits of a value from the wire; anything that is not hex is
+    shown with repr, so it cannot break or fake a log line."""
+    if not isinstance(value, str):
+        return type(value).__name__
+    return value[:8] if _LOWER_HEX.fullmatch(value[:8]) else repr(value[:8])
 
 
 def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None = None) -> SecureChannel:
@@ -207,14 +216,18 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
             raise HandshakeError("malformed server reply")
 
         certificate, Y_hex = reply.get("cert"), reply.get("Y")
-        if not _certificate_ok(certificate, identity.founder_public_key, "server"):
-            raise HandshakeError("server certificate REJECTED")
-        log.info("handshake: server certificate OK (group %s)", certificate["group"])
+        cert_sig = certificate.get("sig") if isinstance(certificate, dict) else None
+        accepted, reason = _certificate_check(certificate, identity.founder_public_key, "server")
+        if not accepted:
+            raise HandshakeError(f"server certificate REJECTED: {reason[:200]!r} "
+                                 f"sig={short_sig(cert_sig)}")
+        log.info("handshake: server certificate OK (group %s) founder sig=%s",
+                 certificate["group"], short_sig(cert_sig))
 
         try:
             Y = public_key_from_hex(Y_hex)
         except (TypeError, ValueError) as exc:
-            raise HandshakeError("Y is not a point on P-256") from exc
+            raise HandshakeError(f"Y={_wire_short(Y_hex)} is not a point on P-256") from exc
 
         if weak == UNSIGNED_HANDSHAKE:
             log.warning("handshake: Y=%s accepted WITHOUT a server signature (weak)", short(Y_hex))
@@ -225,14 +238,15 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
             if not _signature_ok(server_key, ["hs-server", GROUP, name, X_hex, Y_hex], signature):
                 raise HandshakeError(
                     f"server signature {'INVALID' if signature else 'MISSING'}: "
-                    f"X={short(X_hex)} Y={short(Y_hex)}")
+                    f"X={short(X_hex)} Y={short(Y_hex)}"
+                    + (f" sig={short_sig(signature)}" if signature else ""))
             log.info("handshake: server signature OK: X=%s Y=%s sig=%s",
-                     short(X_hex), short(Y_hex), short(signature))
+                     short(X_hex), short(Y_hex), short_sig(signature))
             member_signature = _sign(identity.private_key,
                                      ["hs-member", GROUP, name, X_hex, Y_hex])
 
         send_json(sock, {"sig": member_signature})
-        log.info("handshake: sent our signature sig=%s", short(member_signature) or "(none)")
+        log.info("handshake: sent our signature sig=%s", short_sig(member_signature) or "(none)")
 
         member_to_server, server_to_member = derive_directional_keys(
             x.exchange(ec.ECDH(), Y), name, X_hex, Y_hex)
@@ -357,7 +371,7 @@ class MemberClient:
         seq = self.store.next_seq()
         request = sign_request(self.identity.private_key, GROUP, self.identity.name, seq, op, body)
         self.log.info("request %s seq %d %s %s: sending, sig=%s", self.identity.name, seq, op,
-                      json.dumps(body), short(request["sig"]))
+                      json.dumps(body), short_sig(request["sig"]))
         result = self._exchange({"op": "request", "request": request}, "request-result")
         ok = result.get("ok") is True
         self.log.info("request %s seq %d %s: %s by the server", self.identity.name, seq, op,
@@ -407,6 +421,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--private-key", type=Path, help="default: runtime/<name>/private_key.pem")
     parser.add_argument("--certificate", type=Path, help="default: runtime/<name>/cert.json")
     parser.add_argument("--founder-pub", type=Path, help="default: runtime/<name>/founder.pub")
+    parser.add_argument("--keygen", action="store_true",
+                        help="create this member's own P-256 key pair in runtime/<name>/ and exit "
+                             "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
     return parser
 
 
@@ -423,6 +440,14 @@ def run(client: MemberClient, args: argparse.Namespace) -> bool:
     return True
 
 
+def create_key_pair(directory: Path, log) -> None:
+    """The member creates its own key pair; only the public key is shown."""
+    public_pem = create_own_key_pair(directory)
+    log.info("created own P-256 key pair, public key hash %s (private key stays in %s; "
+             "public key written to %s for the founder)", short(sha256(public_pem.encode()).hex()),
+             directory, directory / PUBLIC_KEY_FILE)
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -436,6 +461,9 @@ def main() -> None:
         log.warning("weakness %s has no effect in member.py (Milestone 1)", args.weak)
 
     directory = program_dir(args.name)
+    if args.keygen:
+        create_key_pair(directory, log)
+        return
     try:
         identity = load_identity(args.name,
                                  args.private_key or directory / "private_key.pem",

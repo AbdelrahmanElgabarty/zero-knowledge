@@ -1,0 +1,252 @@
+"""Founder setup: the server and each member create their own key pair; the
+founder signs only the public key it receives (handout M1, section 1)."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+from treasury import certificates as certs, founder, member, server
+from treasury.config import GROUP, program_dir
+from treasury.encoding import short_sig
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+NAMES = ["server", "M1", "M2"]
+
+
+class Log:
+    def __init__(self):
+        self.lines = []
+
+    def info(self, message, *args):
+        self.lines.append(message % args if args else message)
+
+    warning = error = info
+
+    def text(self):
+        return "\n".join(self.lines)
+
+
+class InTempRuntime(unittest.TestCase):
+    """Run with a temporary working directory, so runtime/ is a fresh folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        old = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, old)
+
+
+class OwnKeyPairTests(InTempRuntime):
+    def test_server_and_member_create_their_own_key_pair(self):
+        for name, create in (("server", server.create_key_pair), ("M1", member.create_key_pair)):
+            with self.subTest(name):
+                log = Log()
+                create(program_dir(name), log)
+                private_pem = (program_dir(name) / certs.PRIVATE_KEY_FILE).read_bytes()
+                public_pem = (program_dir(name) / certs.PUBLIC_KEY_FILE).read_text()
+                key = certs.load_private_key(private_pem)
+                self.assertEqual(key.curve.name, "secp256r1")
+                self.assertEqual(certs.public_key_to_pem(key.public_key()), public_pem)
+                self.assertIn("created own P-256 key pair, public key hash", log.text())
+                self.assertNotIn("PRIVATE", log.text())
+                self.assertNotIn(private_pem.decode().splitlines()[1][:20], log.text())
+
+    def test_a_new_key_pair_removes_the_certificate_of_the_old_key(self):
+        folder = program_dir("M1")
+        certs.create_own_key_pair(folder)
+        (folder / "cert.json").write_text("{}")
+        certs.create_own_key_pair(folder)
+        self.assertFalse((folder / "cert.json").exists())
+
+
+class FounderIssueTests(InTempRuntime):
+    def keygen_all(self):
+        for name in NAMES:
+            certs.create_own_key_pair(program_dir(name))
+
+    def test_founder_certifies_the_supplied_public_key_and_never_reads_a_private_key(self):
+        self.keygen_all()
+        founder_key = founder.founder_key_pair(Log())
+        reads = []
+        real_read_text, real_read_bytes = pathlib.Path.read_text, pathlib.Path.read_bytes
+
+        def read_text(path, *a, **k):
+            reads.append(path.name)
+            return real_read_text(path, *a, **k)
+
+        def read_bytes(path, *a, **k):
+            reads.append(path.name)
+            return real_read_bytes(path, *a, **k)
+
+        log = Log()
+        with mock.patch.object(pathlib.Path, "read_text", read_text), \
+                mock.patch.object(pathlib.Path, "read_bytes", read_bytes), \
+                mock.patch.object(certs, "load_private_key", side_effect=AssertionError), \
+                mock.patch.object(certs, "generate_private_key", side_effect=AssertionError), \
+                mock.patch("subprocess.run", side_effect=AssertionError):
+            self.assertTrue(founder.issue_certificates(founder_key, 2, "2099-12-31", log))
+        self.assertNotIn(certs.PRIVATE_KEY_FILE, reads)
+
+        founder_pub = certs.load_public_key((program_dir("founder") / "founder.pub").read_text())
+        for name in NAMES:
+            folder = program_dir(name)
+            cert = json.loads((folder / "cert.json").read_text())
+            own_key = certs.load_private_key((folder / certs.PRIVATE_KEY_FILE).read_bytes())
+            self.assertEqual(cert["public_key"], certs.public_key_to_pem(own_key.public_key()))
+            self.assertEqual(cert["group"], GROUP)
+            self.assertEqual(cert["expires"], "2099-12-31")
+            self.assertTrue(certs.verify_certificate(cert, founder_pub, name))
+            self.assertTrue((folder / "founder.pub").exists())
+            self.assertIn(f"sig {short_sig(cert['sig'])}, written to", log.text())
+        self.assertEqual(sorted(p.name for p in program_dir("founder").iterdir()),
+                         ["founder.pub", "founder_private.pem"])
+        self.assertIn("received public key of M1: hash ", log.text())
+        self.assertRegex(log.text(), r"issued certificate to M1: group .*public key hash "
+                                     r"[0-9a-f]{8}, signed bytes hash [0-9a-f]{8}, sig [0-9a-f]+")
+        self.assertNotIn("PRIVATE KEY", log.text())
+
+    def test_missing_public_key_names_the_command_and_writes_no_certificate(self):
+        certs.create_own_key_pair(program_dir("server"))
+        certs.create_own_key_pair(program_dir("M1"))  # M2 has not run --keygen
+        log = Log()
+        with mock.patch("subprocess.run", side_effect=AssertionError):
+            ok = founder.issue_certificates(founder.founder_key_pair(Log()), 2,
+                                            "2099-12-31", log)
+        self.assertFalse(ok)
+        self.assertIn("no certificate for M2: ", log.text())
+        self.assertIn("is missing: run python -m treasury.member --name M2 --keygen", log.text())
+        for name in NAMES:
+            self.assertFalse((program_dir(name) / "cert.json").exists(), name)
+
+    def test_bad_public_key_files_are_refused_with_one_line_and_no_certificate(self):
+        p384 = certs.public_key_to_pem(ec.generate_private_key(ec.SECP384R1()).public_key())
+        rsa_pem = certs.public_key_to_pem(
+            rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key())
+        cases = {
+            "empty": (b"", "is not a PEM public key"),
+            "garbage": (b"\xff\x00 not a key \n", "is not a PEM public key"),
+            "P-384": (p384.encode(), "is not a P-256 key (curve secp384r1)"),
+            "RSA": (rsa_pem.encode(), "is not an elliptic-curve key"),
+        }
+        for label, (content, why) in cases.items():
+            with self.subTest(label):
+                self.keygen_all()
+                (program_dir("M1") / certs.PUBLIC_KEY_FILE).write_bytes(content)
+                log = Log()
+                ok = founder.issue_certificates(founder.founder_key_pair(Log()), 2,
+                                                "2099-12-31", log)
+                self.assertFalse(ok)
+                bad_lines = [line for line in log.lines if line.startswith("no certificate for")]
+                self.assertEqual(len(bad_lines), 1)
+                self.assertIn("no certificate for M1: ", bad_lines[0])
+                self.assertIn(why, bad_lines[0])
+                for name in NAMES:
+                    self.assertFalse((program_dir(name) / "cert.json").exists(), name)
+
+    def test_founder_keeps_its_key_pair_until_runtime_is_deleted(self):
+        first = founder.founder_key_pair(Log())
+        again = founder.founder_key_pair(Log())
+        self.assertEqual(certs.public_key_to_pem(first.public_key()),
+                         certs.public_key_to_pem(again.public_key()))
+        shutil.rmtree(program_dir("founder"))
+        new = founder.founder_key_pair(Log())
+        self.assertNotEqual(certs.public_key_to_pem(first.public_key()),
+                            certs.public_key_to_pem(new.public_key()))
+
+
+class FounderCommandLineTests(InTempRuntime):
+    """The README order, as separate processes: keygens, then ONE founder run."""
+
+    def run_program(self, *args):
+        env = dict(os.environ, PYTHONPATH=str(REPO))
+        return subprocess.run([sys.executable, "-m", *args], env=env, capture_output=True,
+                              text=True, timeout=120)
+
+    def test_keygens_then_one_founder_run_issues_everything(self):
+        self.assertEqual(self.run_program("treasury.server", "--keygen").returncode, 0)
+        self.assertEqual(self.run_program("treasury.member", "--name", "M1", "--keygen").returncode, 0)
+        keys = {n: (program_dir(n) / certs.PRIVATE_KEY_FILE).read_bytes() for n in ("server", "M1")}
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("founder key pair created", result.stderr)
+        self.assertIn("issued certificate to server", result.stderr)
+        self.assertIn("issued certificate to M1", result.stderr)
+        founder_pub = certs.load_public_key((program_dir("founder") / "founder.pub").read_text())
+        for name in ("server", "M1"):
+            cert = json.loads((program_dir(name) / "cert.json").read_text())
+            self.assertTrue(certs.verify_certificate(cert, founder_pub, name))
+            self.assertEqual((program_dir(name) / "founder.pub").read_text(),
+                             (program_dir("founder") / "founder.pub").read_text())
+            self.assertEqual((program_dir(name) / certs.PRIVATE_KEY_FILE).read_bytes(), keys[name])
+        for log_file in pathlib.Path("runtime/logs").iterdir():
+            self.assertNotIn("PRIVATE KEY", log_file.read_text())
+
+    def test_missing_keys_log_one_line_per_program_with_the_keygen_command(self):
+        self.assertEqual(self.run_program("treasury.server", "--keygen").returncode, 0)
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "2")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        for name in ("M1", "M2"):
+            lines = [l for l in result.stderr.splitlines() if f"no certificate for {name}:" in l]
+            self.assertEqual(len(lines), 1)
+            self.assertIn(f"python -m treasury.member --name {name} --keygen", lines[0])
+        self.assertNotIn("no certificate for server", result.stderr)
+        self.assertFalse((program_dir("server") / "cert.json").exists())
+        self.assertFalse((program_dir("server") / "founder.pub").exists())
+
+    def test_repeated_founder_run_keeps_keys_and_reissues_valid_certificates(self):
+        self.run_program("treasury.server", "--keygen")
+        self.run_program("treasury.member", "--name", "M1", "--keygen")
+        self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        founder_pem = (program_dir("founder") / "founder.pub").read_text()
+        private = (program_dir("M1") / certs.PRIVATE_KEY_FILE).read_bytes()
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("founder key pair loaded", result.stderr)
+        self.assertEqual((program_dir("founder") / "founder.pub").read_text(), founder_pem)
+        self.assertEqual((program_dir("M1") / certs.PRIVATE_KEY_FILE).read_bytes(), private)
+        cert = json.loads((program_dir("M1") / "cert.json").read_text())
+        self.assertTrue(certs.verify_certificate(cert, certs.load_public_key(founder_pem), "M1"))
+
+    def test_bad_public_key_exits_non_zero_without_a_traceback(self):
+        self.run_program("treasury.server", "--keygen")
+        program_dir("M1").mkdir(parents=True)
+        (program_dir("M1") / certs.PUBLIC_KEY_FILE).write_text("garbage")
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("no certificate for M1:", result.stderr)
+        self.assertFalse((program_dir("server") / "cert.json").exists())
+
+
+class ShortSigTests(unittest.TestCase):
+    def test_shows_r_not_the_der_header(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        first = key.sign(b"one", ec.ECDSA(hashes.SHA256())).hex()
+        second = key.sign(b"two", ec.ECDSA(hashes.SHA256())).hex()
+        for sig in (first, second):
+            r, _ = decode_dss_signature(bytes.fromhex(sig))
+            self.assertEqual(short_sig(sig), format(r, "x")[:8])
+            self.assertNotEqual(short_sig(sig), sig[:8])  # not the DER header 3045...
+        self.assertNotEqual(short_sig(first), short_sig(second))
+        self.assertEqual(short_sig(bytes.fromhex(first)), short_sig(first))
+
+    def test_fallbacks(self):
+        self.assertEqual(short_sig(""), "")
+        self.assertEqual(short_sig("abcdef0123456789"), "abcdef01")  # not DER: raw prefix
+        self.assertEqual(short_sig("zz\nfake"), repr("zz\nfake"[:8]))  # not hex: repr
+        self.assertEqual(short_sig(None), "NoneType")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from .certificates import check_certificate
+from .certificates import PUBLIC_KEY_FILE, check_certificate, create_own_key_pair
 from .channel import (
     ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
     public_key_from_hex, public_key_to_hex,
@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS, WEAKNESS_NAMES, G, P, Q,
     program_dir, validate_group,
 )
-from .encoding import canonical_json, is_valid_element, short
+from .encoding import H, canonical_json, is_valid_element, sha256, short, short_sig
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
@@ -63,6 +63,14 @@ def parse_hex(value, max_digits: int):
     if not LOWER_HEX.fullmatch(value):
         return None
     return int(value, 16)
+
+
+def wire_short(value) -> str:
+    """First 8 hex digits of a value from the wire for the log; anything that is
+    not hex is shown with repr, so a peer cannot break or fake a log line."""
+    if not isinstance(value, str):
+        return type(value).__name__
+    return value[:8] if LOWER_HEX.fullmatch(value[:8]) else repr(value[:8])
 
 
 def signature_ok(public_key, transcript: list, signature_hex) -> bool:
@@ -225,22 +233,24 @@ class Server:
     def handshake(self, conn: socket.socket) -> Session:
         hello = recv_json(conn)
         if not isinstance(hello, dict) or set(hello) != {"cert", "X"}:
-            raise HandshakeError("first message is not {cert, X}")
+            raise HandshakeError("first message is not {cert, X}: fields %.60r"
+                                 % (sorted(map(str, hello)) if isinstance(hello, dict) else hello,))
 
         certificate = hello["cert"]
         name = certificate.get("name") if isinstance(certificate, dict) else None
         if not isinstance(name, str) or not MEMBER_NAME.fullmatch(name):
-            raise HandshakeError("certificate does not name a member")
+            raise HandshakeError(f"certificate does not name a member: name {name!r:.30}")
+        cert_sig = certificate.get("sig")
         accepted, reason = check_certificate(certificate, self.identity.founder_public_key, name)
         if not accepted:
-            raise HandshakeError(f"{name}: {reason}")
-        self.log.info("%s: certificate OK (group %s)", name, GROUP)
+            raise HandshakeError(f"{name}: {reason[:200]!r} sig={short_sig(cert_sig)}")
+        self.log.info("%s: certificate OK (group %s) founder sig=%s", name, GROUP, short_sig(cert_sig))
 
         X_hex = hello["X"]
         try:
             public_key_from_hex(X_hex)
         except (TypeError, ValueError) as exc:
-            raise HandshakeError(f"{name}: X is not a point on P-256") from exc
+            raise HandshakeError(f"{name}: X={wire_short(X_hex)} is not a point on P-256") from exc
 
         y = generate_p256_keypair()  # fresh for this connection only
         try:
@@ -253,7 +263,7 @@ class Server:
                     ec.ECDSA(hashes.SHA256())).hex()
             send_json(conn, {"cert": self.identity.certificate, "Y": Y_hex, "sig": server_sig})
             self.log.info("%s: sent server certificate, Y=%s sig=%s",
-                          name, short(Y_hex), short(server_sig) or "(none)")
+                          name, short(Y_hex), short_sig(server_sig) or "(none)")
 
             reply = recv_json(conn)
             if not isinstance(reply, dict):
@@ -263,9 +273,11 @@ class Server:
                 self.log.warning("%s: member signature NOT checked (weak): X=%s Y=%s",
                                  name, short(X_hex), short(Y_hex))
             elif not signature_ok(member_key, ["hs-member", GROUP, name, X_hex, Y_hex], reply.get("sig")):
-                raise HandshakeError(f"{name}: member signature INVALID: X={short(X_hex)} Y={short(Y_hex)}")
+                raise HandshakeError(f"{name}: member signature INVALID: X={short(X_hex)} "
+                                     f"Y={short(Y_hex)} sig={short_sig(reply.get('sig'))}")
             else:
-                self.log.info("%s: member signature OK: X=%s Y=%s", name, short(X_hex), short(Y_hex))
+                self.log.info("%s: member signature OK: X=%s Y=%s sig=%s", name,
+                              short(X_hex), short(Y_hex), short_sig(reply["sig"]))
 
             shared = y.exchange(ec.ECDH(), public_key_from_hex(X_hex))
             member_to_server, server_to_member = derive_directional_keys(shared, name, X_hex, Y_hex)
@@ -317,7 +329,8 @@ class Server:
     def on_register(self, session: Session, message: dict) -> dict:
         X_M = parse_hex(message.get("X_M"), 512)  # lowercase hex, at most 2048 bits
         if X_M is None or not is_valid_element(X_M):
-            self.log.warning("%s: register REFUSED: X_M is not a group element", session.name)
+            self.log.warning("%s: register REFUSED: X_M=%s is not a group element", session.name,
+                             wire_short(message.get("X_M")))
             return {"op": "register-result", "ok": False}
         ok = self.state.register(session.name, X_M)
         self.log.info("%s: register X_M=%s %s", session.name, short(X_M),
@@ -333,7 +346,8 @@ class Server:
         session.R = session.e = None
         R = parse_hex(message.get("R"), ELEMENT_HEX_DIGITS)
         if R is None or not is_valid_element(R):
-            return self.login_failed(session, "R is missing or not a group element")
+            return self.login_failed(session, f"R={wire_short(message.get('R'))} "
+                                              "is missing or not a group element")
         if session.name not in self.state.registered:
             return self.login_failed(session, "no login key registered")
         bits = 8 if self.weak == "short-challenge" else 128
@@ -351,7 +365,7 @@ class Server:
             return self.login_failed(session, "login-proof without a stored R and challenge")
         z = parse_hex(message.get("z"), ELEMENT_HEX_DIGITS)
         if z is None:
-            return self.login_failed(session, "z is not valid hex")
+            return self.login_failed(session, f"z={wire_short(message.get('z'))} is not valid hex")
         X_M = self.state.registered[session.name]
         ok = verify_interactive_login(R, z, e, X_M, P, Q, G)
         session.logged_in = session.logged_in or ok
@@ -374,26 +388,40 @@ class Server:
         R = parse_hex(message.get("R"), ELEMENT_HEX_DIGITS)
         z = parse_hex(message.get("z"), ELEMENT_HEX_DIGITS)
         if R is None or z is None:
-            return self.login_failed(session, "R or z is not valid hex")
+            return self.login_failed(session, f"R={wire_short(message.get('R'))} or "
+                                              f"z={wire_short(message.get('z'))} is not valid hex")
         if session.name not in self.state.registered:
             return self.login_failed(session, "no login key registered")
         X_M = self.state.registered[session.name]
         ok = verify_noninteractive_login(session.name, R, z, N, X_M, P, Q, G)
         session.logged_in = session.logged_in or ok
-        self.log.info("%s: login (non-interactive): N=%s R=%s z=%s -> %s", session.name,
-                      short(N), short(R), short(z), "OK" if ok else "FAILED")
+        e = H("login", session.name, X_M, R, N, q=Q)
+        self.log.info("%s: login (non-interactive): N=%s R=%s e=%s z=%s -> %s", session.name,
+                      short(N), short(R), short(e), short(z), "OK" if ok else "FAILED")
         return {"op": "login-result", "ok": ok}
 
     def on_request(self, session: Session, message: dict) -> dict:
         request = message.get("request")
+        sig = short_sig(request.get("sig")) if isinstance(request, dict) else "(none)"
         if not session.logged_in:
-            self.log.warning("%s: request REJECTED: not logged in", session.name)
+            self.log.warning("%s: request REJECTED: not logged in, sig=%s", session.name, sig)
             return {"op": "request-result", "ok": False}
         ok = self.state.accept_request(session.name, session.public_key, request)
         seq = request.get("seq") if isinstance(request, dict) else None
-        self.log.info("%s: request seq=%.30s op=%s -> %s", session.name, repr(seq), op_of(request),
-                      "ACCEPTED, added to ledger" if ok else "REJECTED")
+        body = request.get("body") if isinstance(request, dict) else None
+        self.log.info("%s: request seq=%.30s op=%s body=%.80r sig=%s -> %s", session.name,
+                      repr(seq), op_of(request), body, sig,
+                      "signature OK, ACCEPTED, added to ledger" if ok
+                      else "REJECTED (signature or seq check failed)")
         return {"op": "request-result", "ok": ok}
+
+
+def create_key_pair(directory: Path, log) -> None:
+    """The server creates its own key pair; only the public key is shown."""
+    public_pem = create_own_key_pair(directory)
+    log.info("created own P-256 key pair, public key hash %s (private key stays in %s; "
+             "public key written to %s for the founder)", short(sha256(public_pem.encode())),
+             directory, directory / PUBLIC_KEY_FILE)
 
 
 def main() -> None:
@@ -405,9 +433,15 @@ def main() -> None:
                         help="folder with private_key.pem and cert.json")
     parser.add_argument("--founder-pub", type=Path, default=None,
                         help="default: <key-dir>/founder.pub")
+    parser.add_argument("--keygen", action="store_true",
+                        help="create this server's own P-256 key pair in <key-dir> and exit "
+                             "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
     args = parser.parse_args()
     validate_group()
     log = get_logger("server")
+    if args.keygen:
+        create_key_pair(args.key_dir, log)
+        return
     if args.weak in SERVER_WEAKNESSES:
         log.warning("WEAK MODE: %s", args.weak)
     elif args.weak:

@@ -58,45 +58,85 @@ Commands for running each program, Milestone 1, and attack A1 are in the **Miles
 
 ### Start the programs
 
-Four terminals, in order, each with the virtual environment activated:
+Each program runs in its own terminal, with the virtual environment activated. Run the steps in this order.
+
+**Step 1: fresh start.** Delete the old keys and files: the whole `runtime/` folder. Run one of these in the project folder.
+
+```powershell
+# PowerShell
+Remove-Item -Recurse -Force runtime -ErrorAction SilentlyContinue
+```
 
 ```bash
-# Terminal 1 — one-time setup
-python -m treasury.founder --reset --n 4
+# Git Bash / macOS
+rm -rf runtime
+```
 
-# Terminal 2 — leave running
+**Step 2: each program creates its own P-256 key pair**, each in its own terminal. Every command writes `private_key.pem` (never leaves that folder) and `public_key.pem` into `runtime/<name>/`, then exits.
+
+```bash
+# Terminal 2 (server)
+python -m treasury.server --keygen
+
+# Terminal 3 (M1)
+python -m treasury.member --name M1 --keygen
+
+# Terminal 4 (M2)
+python -m treasury.member --name M2 --keygen
+
+# Terminal 5 (M3)
+python -m treasury.member --name M3 --keygen
+
+# Terminal 6 (M4)
+python -m treasury.member --name M4 --keygen
+
+# Terminal 7 (M5)
+python -m treasury.member --name M5 --keygen
+```
+
+**Step 3: the founder sets everything up once.** One run creates the founder's own P-256 key pair, reads each program's `public_key.pem`, and writes `cert.json` and `founder.pub` into each program's folder. If a public key is missing or is not a P-256 PEM key, it logs one line per program (with that program's `--keygen` command), writes no certificate at all, and exits with code 1; run the `--keygen` command, then step 3 again. Running step 3 again on an existing setup keeps the founder key pair and every program's keys, and issues new certificates.
+
+```bash
+# Terminal 1 (founder)
+python -m treasury.founder
+```
+
+The threshold t and the number of members n are parameters, not fixed numbers in the code. The defaults are t = 3 and n = 5 (`--t 3 --n 5`); the examiner may ask for other values, for example `python -m treasury.founder --t 2 --n 4` after `--keygen` runs for the server and M1 to M4 only.
+
+**Step 4: run the server and the members.**
+
+```bash
+# Terminal 2 (server): leave running
 python -m treasury.server
 
-# Terminal 3 — exits after its one request
+# Terminal 3 (M1): exits after its one request
 python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
 
-# Terminal 4 — exits after its one request
+# Terminal 4 (M2): exits after its one request
 python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
 ```
 
-This brings up the founder (once), the server, and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request — covering the M1 "Show live" checklist (both login modes, signed requests in the ledger).
+Steps 1 to 3 are the **setup** used by every sequence below (the setup covers the founder, the server, and M1 to M5). Step 4 brings up the server and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request. This covers the M1 "Show live" checklist (both login modes, signed requests in the ledger). Use `--login both` to run both login modes for one member.
 
 ### A1 — MITM on the unsigned handshake
 
-**Weak mode:**
+**Weak mode** (after the setup, steps 1 to 3):
 
 ```bash
-python -m treasury.founder --reset --n 4
 python -m treasury.server --weak unsigned-handshake
 python -m treasury.mallory --attack A1 --weak unsigned-handshake
 python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake
 ```
 
-**Tamper check** (shows a signed request can't be altered even in weak mode):
+**Tamper check** (shows a signed request can't be altered even in weak mode). Start Mallory like this instead of the line above:
 
 ```bash
 python -m treasury.mallory --attack A1 --weak unsigned-handshake --tamper-field amount --tamper-value 5000
 ```
 
-**Secure mode** (drop `--weak` from server and member only):
+**Secure mode** (after the setup, steps 1 to 3; drop `--weak` from server and member only):
 
 ```bash
-python -m treasury.founder --reset --n 4
 python -m treasury.server
 python -m treasury.mallory --attack A1 --weak unsigned-handshake
 python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza
@@ -104,34 +144,29 @@ python -m treasury.member --name M1 --port 6000 --register --login interactive -
 
 ### Making the captures
 
-Wireshark: loopback interface (on Windows, "Adapter for loopback traffic capture"; on macOS, `lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below; clear `runtime/` first so the logs hold only that one run.
+Wireshark: loopback interface (on Windows, "Adapter for loopback traffic capture"; on macOS, `lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below. Step 1 of the setup deletes `runtime/`, so the logs hold only that one run.
+
+Each sequence below starts with the setup (steps 1 to 3 of **Start the programs**). The committed captures were made before the programs created their own key pairs (the founder made them), so their `founder.log` files show the older setup lines.
+
+**1_plain** (plaintext, no encryption), after the setup:
 
 ```bash
-rm -rf runtime
-```
-
-**1_plain** (plaintext, no encryption):
-
-```bash
-python -m treasury.founder --reset --n 4
 python -m treasury.server --weak no-encryption
 python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza --weak no-encryption
 ```
 
-**2_secure** (same run, secure version):
+**2_secure** (same run, secure version), after the setup:
 
 ```bash
-python -m treasury.founder --reset --n 4
 python -m treasury.server
 python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
 ```
 
-**3_A1_mitm**: the A1 weak-mode sequence above. `founder.log` in this folder holds a first setup at 15:57:20, then `--reset` at 15:57:34; the capture is the second run.
+**3_A1_mitm**: the A1 weak-mode sequence above. `founder.log` in this folder holds a first setup at 15:57:20, then a second setup at 15:57:34 (made with the earlier `--reset` option); the capture is the second run.
 
-**6_replayed_frame**:
+**6_replayed_frame**, after the setup:
 
 ```bash
-python -m treasury.founder --reset --n 4
 python -m treasury.server --weak unsigned-handshake
 python -m treasury.mallory --attack A1 --weak unsigned-handshake --replay-nth 1
 python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake

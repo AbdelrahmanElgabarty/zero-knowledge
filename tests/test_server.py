@@ -1,5 +1,6 @@
 """The server over real sockets, with real certificates and the real member handshake."""
 import json
+import re
 import socket
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from treasury import certificates, framing, member, server
 from treasury.config import G, GROUP, P, Q
-from treasury.encoding import canonical_json
+from treasury.encoding import canonical_json, short_sig
 from treasury.login import (
     make_interactive_commitment, make_interactive_response,
     make_noninteractive_response, register_login_secret,
@@ -121,14 +122,20 @@ class MemberClientTests(ServerTestCase):
     """B's real MemberClient against this server."""
 
     def test_register_and_both_logins_work(self):
+        member_log = Log()
         with tempfile.TemporaryDirectory() as directory:
             store = member.MemberStore(Path(directory), "M1")
             client = member.MemberClient(self.identity(), store, "127.0.0.1",
-                                         self.server.port, Log())
+                                         self.server.port, member_log)
             with client:
                 self.assertTrue(client.register())
                 self.assertTrue(client.login_interactive())
                 self.assertTrue(client.login_noninteractive())
+        # The server's non-interactive login line shows N, R, e and z, and its e
+        # is the e the member computed.
+        values = re.search(r"non-interactive\): (N=\w{1,8} R=\w{1,8} e=\w{1,8} z=\w{1,8}): OK",
+                           "\n".join(member_log.lines)).group(1)
+        self.assertIn(f"M1: login (non-interactive): {values} -> OK", self.log_text())
 
     def test_second_registration_with_a_new_key_is_refused(self):
         peer = self.connect(self.identity())
@@ -213,6 +220,29 @@ class HandshakeTests(ServerTestCase):
         identity.private_key = certificates.generate_private_key()  # not the key in the cert
         self.assertTrue(self.refused(identity))
         self.assertIn("member signature INVALID", self.log_text())
+
+    def test_certificate_lines_show_the_founder_signature(self):
+        identity = self.identity()
+        self.connect(identity).register(register_login_secret("M1", P, Q, G)[1])  # server done
+        self.assertIn(f"M1: certificate OK (group {GROUP}) founder sig={short_sig(identity.certificate['sig'])}",
+                      self.log_text())
+        self.assertRegex(self.log_text(), r"M1: member signature OK: X=[0-9a-f]{8} Y=[0-9a-f]{8} "
+                                          r"sig=[0-9a-f]{8}")
+
+    def test_refused_certificate_line_shows_its_signature(self):
+        key, cert = issue(certificates.generate_private_key(), "M1")
+        self.assertTrue(self.refused(member.Identity("M1", key, cert, self.founder.public_key())))
+        self.assertIn(f"sig={short_sig(cert['sig'])}", self.log_text())
+
+    def test_member_rejecting_the_server_certificate_shows_the_values(self):
+        identity = self.identity()
+        identity.founder_public_key = certificates.generate_private_key().public_key()
+        with self.assertRaises(member.HandshakeError) as caught:
+            self.connect(identity)
+        text = str(caught.exception)
+        self.assertIn("server certificate REJECTED", text)
+        self.assertRegex(text, r"founder signature INVALID \(msg hash [0-9a-f]{8}\)")
+        self.assertIn(f"sig={short_sig(self.server.identity.certificate['sig'])}", text)
 
     def test_garbage_first_messages_do_not_crash_the_server(self):
         for hello in ({"cert": 1, "X": 2}, [1], "x", {"cert": {"name": ["M1"]}, "X": "00"},
@@ -401,6 +431,23 @@ class RequestTests(ServerTestCase):
         self.assertTrue(self.ok(self.peer.request(1)))
         self.assertEqual(self.server.state.ledger[0]["seq"], 1)
         self.assertIn("ACCEPTED", self.log_text())
+
+    def test_request_line_shows_the_signature_and_body(self):
+        message = self.peer.request(1)
+        self.assertTrue(self.ok(message))
+        sig = short_sig(message["request"]["sig"])
+        self.assertIn(f"M1: request seq=1 op='spend' body={{'amount': 10}} sig={sig} -> "
+                      "signature OK, ACCEPTED, added to ledger", self.log_text())
+        bad = self.peer.request(2, key=certificates.generate_private_key())
+        self.assertFalse(self.ok(bad))
+        self.assertIn(f"sig={short_sig(bad['request']['sig'])} -> REJECTED", self.log_text())
+
+    def test_sig_with_newline_cannot_fake_a_log_line(self):
+        message = self.peer.request(1)
+        message["request"]["sig"] = "ab\nM2: request seq=9 -> ACCEPTED"
+        self.assertFalse(self.ok(message))
+        request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
+        self.assertEqual(len(request_lines), 1)
 
     def test_ledger_entry_has_group_and_session_name(self):
         self.assertTrue(self.ok(self.peer.request(1)))

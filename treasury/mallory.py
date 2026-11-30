@@ -73,7 +73,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from .config import (GROUP, HOST, SERVER_PORT, MALLORY_PORT, SOCKET_TIMEOUT_SECONDS,
                      validate_group, WEAKNESS_NAMES)
-from .encoding import short
+from .encoding import short, short_sig
 from .framing import send_json, recv_json, send_bytes, recv_bytes, ProtocolError
 from .channel import (
     generate_p256_keypair,
@@ -124,7 +124,7 @@ def play_server_role_step1_recv(member_conn: socket.socket):
         raise MalloryError(f"malformed step-1 message: 'cert' is not an object ({m1_cert!r})")
     name = m1_cert.get("name", "?")
     LOG.info("[A1][member-side] step 1 RECEIVED: name=%s X=%s cert_sig=%s",
-              name, short(m1_X_hex), short(m1_cert.get("sig", "")))
+              name, short(m1_X_hex), short_sig(m1_cert.get("sig", "")))
     return m1_cert, m1_X_hex, name
 
 
@@ -151,7 +151,7 @@ def play_member_role_step2_recv(server_conn: socket.socket):
     real_sig = msg.get("sig", "")
     LOG.info("[A1][server-side] step 2 RECEIVED from REAL server: "
               "cert_name=%s Y=%s sig=%s (this certificate is genuine)",
-              real_server_cert.get("name", "?"), short(real_Y_hex), short(real_sig))
+              real_server_cert.get("name", "?"), short(real_Y_hex), short_sig(real_sig))
     return real_server_cert, real_Y_hex
 
 
@@ -176,7 +176,7 @@ def play_server_role_step3_recv(member_conn: socket.socket):
             "'server signature INVALID/MISSING' (see member.py do_handshake)"
         )
     sig = msg.get("sig", "") if isinstance(msg, dict) else ""
-    LOG.info("[A1][member-side] step 3 RECEIVED from M1: sig=%s", short(sig) or "(empty)")
+    LOG.info("[A1][member-side] step 3 RECEIVED from M1: sig=%s", short_sig(sig) or "(empty)")
     return sig
 
 
