@@ -1,0 +1,8 @@
+founder  15:59:54  setup requested for GROUP 16003070-16006612-16007284-16008929, threshold t=3, n=4
+founder  15:59:54  founder key pair created, public key hash dc99a1ca (private key stays in runtime/founder; public key also at runtime/founder.pub)
+founder  15:59:54  issued certificate to server: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 6076fa75, sig 30450220, written to runtime/server
+founder  15:59:54  issued certificate to M1: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 086da0d0, sig 30450221, written to runtime/M1
+founder  15:59:54  issued certificate to M2: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash c6ff7598, sig 30440220, written to runtime/M2
+founder  15:59:54  issued certificate to M3: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash c83613a7, sig 30450220, written to runtime/M3
+founder  15:59:54  issued certificate to M4: group 16003070-16006612-16007284-16008929, expires 2026-12-31, signed bytes hash 16b529c8, sig 30460221, written to runtime/M4
+founder  15:59:54  TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets

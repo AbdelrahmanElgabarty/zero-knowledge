@@ -1,0 +1,20 @@
+mallory  15:58:00  [A1] Mallory listening on 127.0.0.1:6000 (group=16003070-16006612-16007284-16008929), will impersonate whoever connects to the real server at 127.0.0.1:5050
+mallory  15:58:09  === New connection from ('127.0.0.1', 57630) -- starting A1 MITM ===
+mallory  15:58:09  [A1][member-side] step 1 RECEIVED: name=M1 X=04b8b71b cert_sig=30450221
+mallory  15:58:09  [A1][server-side] step 1 SENT (impersonating M1): X_mallory=044d2478
+mallory  15:58:09  [A1][server-side] step 2 RECEIVED from REAL server: cert_name=server Y=04020486 sig= (this certificate is genuine)
+mallory  15:58:09  [A1][member-side] step 2 SENT to M1: real server cert + Y_mallory=0490e78f + EMPTY signature -- this is the forgery
+mallory  15:58:09  [A1][member-side] step 3 RECEIVED from M1: sig=(empty)
+mallory  15:58:09  [A1][server-side] step 3 SENT to real server: EMPTY signature (works only because the server is weak)
+mallory  15:58:09  [A1] Both fake handshakes complete for M1. Two independent AES-256-GCM channels established -- M1 and the real server each believe they're talking directly to each other.
+mallory  15:58:09  [A1][PLAINTEXT] M1 -> Mallory -> server | op=register | full={'op': 'register', 'X_M': '1ab9ab077759a74d14493ca57bff8d37d15c90c840e75a2b1cc2a7f78191a326b024d65833329a419bc2f79ed69a2c53e08af2b261a34abe16d830491aaa188da454d6d4185d740dd6aed85abff3b199cb8a5fbbb60ae1a9b2dbc702a690f28c9c83b6f021c5a83d78de319f31729e566ab1b47f8090c3a1a8ca36543eadd441486db826f262df91740f4be20dbf85ce1cfe6258ebc70bde74c11ab6f79ad535206b91ba2f2b650bcec38ad9f8c214c945bd91061868b3b683b665ae2b9f0e40f958e2605f634fbf94ce797bc2058db8c69f5c11e3b595cd7c34aa2f99efea03bbfc337b59ed3b857b472b577a7c4b88ea8e823cd37f96d39bc1b3f0fa8c5e5f'}
+mallory  15:58:10  [A1][PLAINTEXT] server -> Mallory -> M1 | op=register-result | full={'op': 'register-result', 'ok': True}
+mallory  15:58:10  [A1][PLAINTEXT] M1 -> Mallory -> server | op=login-interactive | full={'op': 'login-interactive', 'R': 'fdd75c2692719fe539b19d17b4bd15075be9f976696837b5912e980f615f851d9414ea81ad2c0f525e3a13ae6607b2e6f87e789d273114fac7db7dc57fa5364a50099cea0758057e59f66fd03368885019ac28414f922bb381873aacd95132cdbec84974cf842d929d766fe2864f20cdb85b48a3f1cee35e4384e6b2579a6105deee274d6695f1afadb2623f307426d2a774c8f72d02b4a2e8c411ed5568b40e21d7a9375c0f4bd2fa189a956da287a43f79de7404ced99e3418904df19b92e43f55942fe13536eb47fef1332a6b1f0f5ec2439af2545caff0e0d3d773371bbef0ae0b203d86377a8d8d4446060b270f852ecafe36b40a92d69fe0e7397ab442'}
+mallory  15:58:10  [A1][PLAINTEXT] server -> Mallory -> M1 | op=login-challenge | full={'op': 'login-challenge', 'e': 'c49eb5b7e0721093f2e44a46043a9049'}
+mallory  15:58:10  [A1][PLAINTEXT] M1 -> Mallory -> server | op=login-proof | full={'op': 'login-proof', 'z': '318395fc37c8f1d90ab247a2c84dc1dd3bd0dbc967639f61e29d8bdfd6e9725512021228bd0674919113073152b4c98b886b6dfa3ec6f68c47640657593b44972506dd110a9366071c503e89628bdf1b4a078570fbbd2b5ddf104e2f7241c48470bd901287429dfbf814a9292158717722de61a5b2dd7fce9ffee30af7bebd38f9b4eed2766b6183ff2efdce00c0f6eec00193213537520a12e5f93bc622b2014b04187aa5e06651cf6dd059fa3685da2a7ba4f6b00abbe37e436de0a1c79145c55cc0096e469cad478677af618235d5811fcb7ba52e4be24fde2a68f9fe5f4fd486717f20f4409336df67b324339d4327dd0ea1e0b948b1b80133f577381317'}
+mallory  15:58:10  [A1][PLAINTEXT] server -> Mallory -> M1 | op=login-result | full={'op': 'login-result', 'ok': True}
+mallory  15:58:10  [A1][PLAINTEXT] M1 -> Mallory -> server | op=request | full={'op': 'request', 'request': {'op': 'spend', 'seq': 1, 'body': {'amount': 50, 'reason': 'pizza'}, 'sig': '30440220642e10f1674a109110ed425b6eac4ea2cff746933001fb6debe62c2e57ac8aa4022021440fc1dfebd377985640b98f2891afaa533e7945e3e47e38f52df9fdd84802'}}
+mallory  15:58:10  [A1][PLAINTEXT] server -> Mallory -> M1 | op=request-result | full={'op': 'request-result', 'ok': True}
+mallory  15:58:10  [A1] M1 -> Mallory -> server: peer closed the connection
+mallory  15:58:10  [A1] server -> Mallory -> M1: connection closed/errored ([Errno 9] Bad file descriptor)
+mallory  15:58:10  === Connection from ('127.0.0.1', 57630) finished ===

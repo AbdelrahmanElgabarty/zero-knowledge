@@ -1,31 +1,424 @@
-"""Runnable cleartext transport smoke-test server (not the secure M1 server)."""
+"""Milestone 1 server: signed handshake, encrypted channel, login, signed requests.
+
+    python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce]
+
+One thread per connection. Every connection runs the handshake once and then
+answers encrypted messages until the member hangs up or sends something bad.
+The messages are described in docs/WIRE_PROTOCOL.md.
+"""
 import argparse
+import json
+import re
+import secrets
+import socket
+import threading
+from dataclasses import dataclass
+from pathlib import Path
 
-from .config import HOST, SERVER_PORT, validate_group
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from .certificates import check_certificate
+from .channel import (
+    ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
+    public_key_from_hex, public_key_to_hex,
+)
+from .config import (
+    GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS, WEAKNESS_NAMES, G, P, Q,
+    program_dir, validate_group,
+)
+from .encoding import canonical_json, is_valid_element, short
+from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
-from .network import serve_forever
+from .login import verify_interactive_login, verify_noninteractive_login
+from .requests import verify_request
+
+# The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
+# "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
+NO_ENCRYPTION = "no-encryption"
+SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no-nonce",
+                     NO_ENCRYPTION}
+
+MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
+LOWER_HEX = re.compile(r"[0-9a-f]+")
+ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
 
-def handle(message: dict) -> dict:
-    if message.get("type") != "hello":
-        return {"ok": False, "error": "unsupported baseline message"}
-    name = message.get("name", "unknown")
-    return {"ok": True, "type": "hello-ack", "group": message.get("group"),
-            "name": name, "message": "TCP/JSON baseline works; protocol security is not implemented"}
+class HandshakeError(Exception):
+    """The peer could not be authenticated; the connection is closed."""
+
+
+def op_of(message) -> str:
+    """The op of a message for the log: cut short and shown with repr, so a huge value
+    or a newline sent by a peer cannot flood the log or fake a log line."""
+    op = message.get("op") if isinstance(message, dict) else None
+    return repr(op[:30]) if isinstance(op, str) else type(op).__name__
+
+
+def parse_hex(value, max_digits: int):
+    """A lowercase hex string from the wire as an int, or None if it is not one."""
+    if not isinstance(value, str) or not 0 < len(value) <= max_digits:
+        return None
+    if not LOWER_HEX.fullmatch(value):
+        return None
+    return int(value, 16)
+
+
+def signature_ok(public_key, transcript: list, signature_hex) -> bool:
+    if not isinstance(signature_hex, str):
+        return False
+    try:
+        public_key.verify(bytes.fromhex(signature_hex), canonical_json(transcript),
+                          ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
+MAX_OUTSTANDING_NONCES = 10_000
+
+
+class NonceBook:
+    """The nonces N handed out for non-interactive login.
+
+    Secure mode: N is random, and consume(N) works once per issued N, so a
+    replayed N is refused. fixed-nonce: the same N is issued every time and
+    never used up. no-nonce: N is always 0 and nothing is checked.
+    """
+
+    def __init__(self, weak: str | None = None):
+        self.weak = weak
+        self.outstanding = {}   # issued, unused N; a dict keeps insertion order
+        self.fixed = secrets.randbits(128)
+        self.lock = threading.Lock()
+
+    def issue(self) -> int:
+        if self.weak == "fixed-nonce":
+            return self.fixed
+        if self.weak == "no-nonce":
+            return 0
+        with self.lock:
+            while True:
+                N = secrets.randbits(128)
+                if N not in self.outstanding:
+                    self.outstanding[N] = True
+                    if len(self.outstanding) > MAX_OUTSTANDING_NONCES:
+                        # Nonces that were asked for but never used: drop the oldest.
+                        del self.outstanding[next(iter(self.outstanding))]
+                    return N
+
+    def consume(self, N: int) -> bool:
+        """True if N was issued and not used yet; a secure N is then used up."""
+        if self.weak in ("fixed-nonce", "no-nonce"):
+            return True
+        with self.lock:
+            if N in self.outstanding:
+                del self.outstanding[N]
+                return True
+            return False
+
+
+class ServerState:
+    """What the server remembers between connections (in memory only)."""
+
+    def __init__(self, weak: str | None = None):
+        self.registered = {}      # name -> X_M, the first one received
+        self.last_seq = {}        # name -> last accepted request number
+        self.ledger = []          # accepted requests, in order
+        self.nonces = NonceBook(weak)
+        self.lock = threading.Lock()
+
+    def register(self, name: str, X_M: int) -> bool:
+        with self.lock:
+            if name in self.registered:
+                return False
+            self.registered[name] = X_M
+            return True
+
+    def accept_request(self, name: str, public_key, request: dict) -> bool:
+        """Verify and record one request; check and update of seq are one step."""
+        with self.lock:
+            if not verify_request(public_key, name, request, self.last_seq.get(name, 0)):
+                return False
+            self.last_seq[name] = request["seq"]
+            self.ledger.append({"group": GROUP, "name": name, **request})
+            return True
+
+
+@dataclass
+class Session:
+    """Everything one connection knows about its member."""
+    name: str
+    public_key: ec.EllipticCurvePublicKey
+    channel: SecureChannel
+    logged_in: bool = False
+    R: int | None = None    # the R the member sent, stored before e was minted
+    e: int | None = None    # the challenge minted for that R
+    N: int | None = None    # the nonce issued for non-interactive login
+
+
+@dataclass
+class ServerIdentity:
+    private_key: ec.EllipticCurvePrivateKey
+    certificate: dict
+    founder_public_key: ec.EllipticCurvePublicKey
+
+
+def load_identity(directory: Path, founder_pub: Path) -> ServerIdentity:
+    return ServerIdentity(
+        private_key=serialization.load_pem_private_key(
+            (directory / "private_key.pem").read_bytes(), password=None),
+        certificate=json.loads((directory / "cert.json").read_text(encoding="utf-8")),
+        founder_public_key=serialization.load_pem_public_key(founder_pub.read_bytes()),
+    )
+
+
+class Server:
+    def __init__(self, identity: ServerIdentity, log, host: str = HOST, port: int = SERVER_PORT,
+                 weak: str | None = None):
+        self.identity = identity
+        self.log = log
+        self.weak = weak
+        self.state = ServerState(weak)
+        self.listener = socket.create_server((host, port))
+        self.port = self.listener.getsockname()[1]
+        self.closed = False
+
+    # --- accepting connections -------------------------------------------------
+
+    def serve_forever(self) -> None:
+        self.log.info("listening on port %d", self.port)
+        while True:
+            try:
+                conn, address = self.listener.accept()
+            except OSError as exc:
+                if self.closed:
+                    return
+                # A failed accept (for example too many open files) must not stop the server.
+                self.log.warning("accept failed: %s", exc)
+                continue
+            threading.Thread(target=self.serve_connection, args=(conn, address),
+                             daemon=True).start()
+
+    def close(self) -> None:
+        self.closed = True
+        self.listener.close()
+
+    def serve_connection(self, conn: socket.socket, address) -> None:
+        conn.settimeout(SOCKET_TIMEOUT_SECONDS)
+        with conn:
+            try:
+                session = self.handshake(conn)
+                self.log.info("%s: connected%s", session.name,
+                              "" if self.weak == NO_ENCRYPTION else ", secure channel up")
+                self.message_loop(conn, session)
+            except HandshakeError as exc:
+                self.log.warning("handshake REFUSED from %s: %s", address[1], exc)
+            except (ChannelError, ProtocolError, RecursionError, ValueError, OSError) as exc:
+                # Anything the peer sends that cannot be read ends its connection.
+                self.log.warning("connection %s closed: %s", address[1], exc)
+        self.log.info("connection %s ended", address[1])
+
+    # --- handshake -------------------------------------------------------------
+
+    def handshake(self, conn: socket.socket) -> Session:
+        hello = recv_json(conn)
+        if not isinstance(hello, dict) or set(hello) != {"cert", "X"}:
+            raise HandshakeError("first message is not {cert, X}")
+
+        certificate = hello["cert"]
+        name = certificate.get("name") if isinstance(certificate, dict) else None
+        if not isinstance(name, str) or not MEMBER_NAME.fullmatch(name):
+            raise HandshakeError("certificate does not name a member")
+        accepted, reason = check_certificate(certificate, self.identity.founder_public_key, name)
+        if not accepted:
+            raise HandshakeError(f"{name}: {reason}")
+        self.log.info("%s: certificate OK (group %s)", name, GROUP)
+
+        X_hex = hello["X"]
+        try:
+            public_key_from_hex(X_hex)
+        except (TypeError, ValueError) as exc:
+            raise HandshakeError(f"{name}: X is not a point on P-256") from exc
+
+        y = generate_p256_keypair()  # fresh for this connection only
+        try:
+            Y_hex = public_key_to_hex(y.public_key())
+            if self.weak == "unsigned-handshake":
+                server_sig = ""  # weak mode: nobody signs the handshake
+            else:
+                server_sig = self.identity.private_key.sign(
+                    canonical_json(["hs-server", GROUP, name, X_hex, Y_hex]),
+                    ec.ECDSA(hashes.SHA256())).hex()
+            send_json(conn, {"cert": self.identity.certificate, "Y": Y_hex, "sig": server_sig})
+            self.log.info("%s: sent server certificate, Y=%s sig=%s",
+                          name, short(Y_hex), short(server_sig) or "(none)")
+
+            reply = recv_json(conn)
+            if not isinstance(reply, dict):
+                raise HandshakeError(f"{name}: the member's reply is not an object")
+            member_key = serialization.load_pem_public_key(certificate["public_key"].encode())
+            if self.weak == "unsigned-handshake":
+                self.log.warning("%s: member signature NOT checked (weak): X=%s Y=%s",
+                                 name, short(X_hex), short(Y_hex))
+            elif not signature_ok(member_key, ["hs-member", GROUP, name, X_hex, Y_hex], reply.get("sig")):
+                raise HandshakeError(f"{name}: member signature INVALID: X={short(X_hex)} Y={short(Y_hex)}")
+            else:
+                self.log.info("%s: member signature OK: X=%s Y=%s", name, short(X_hex), short(Y_hex))
+
+            shared = y.exchange(ec.ECDH(), public_key_from_hex(X_hex))
+            member_to_server, server_to_member = derive_directional_keys(shared, name, X_hex, Y_hex)
+        finally:
+            del y  # no later step needs it
+        channel = SecureChannel(send_key=server_to_member, receive_key=member_to_server)
+        return Session(name=name, public_key=member_key, channel=channel)
+
+    # --- encrypted messages ----------------------------------------------------
+
+    def message_loop(self, conn: socket.socket, session: Session) -> None:
+        while (message := self.receive(conn, session)) is not None:
+            if not isinstance(message, dict) or not isinstance(message.get("op"), str):
+                raise ProtocolError("message is not an object with an op")
+            self.send(conn, session, self.answer(session, message))
+
+    def receive(self, conn: socket.socket, session: Session):
+        """The next message, or None when the member hung up."""
+        if self.weak == NO_ENCRYPTION:
+            message = recv_json(conn)
+            if message is not None:
+                self.log.warning("%s: PLAIN frame received, op=%s", session.name, op_of(message))
+            return message
+        frame = recv_bytes(conn)
+        return None if frame is None else json.loads(session.channel.decrypt(frame))
+
+    def send(self, conn: socket.socket, session: Session, reply: dict) -> None:
+        if self.weak == NO_ENCRYPTION:
+            self.log.warning("%s: PLAIN frame sent, op=%s", session.name, reply["op"])
+            send_json(conn, reply)
+        else:
+            payload = json.dumps(reply, separators=(",", ":")).encode()
+            send_bytes(conn, session.channel.encrypt(payload))
+
+    def answer(self, session: Session, message: dict) -> dict:
+        handlers = {
+            "register": self.on_register,
+            "login-interactive": self.on_login_interactive,
+            "login-proof": self.on_login_proof,
+            "login-noninteractive-start": self.on_nonce_start,
+            "login-noninteractive-proof": self.on_nonce_proof,
+            "request": self.on_request,
+        }
+        handler = handlers.get(message["op"])
+        if handler is None:
+            raise ProtocolError(f"unknown op {message['op'][:20]!r}")
+        return handler(session, message)
+
+    def on_register(self, session: Session, message: dict) -> dict:
+        X_M = parse_hex(message.get("X_M"), 512)  # lowercase hex, at most 2048 bits
+        if X_M is None or not is_valid_element(X_M):
+            self.log.warning("%s: register REFUSED: X_M is not a group element", session.name)
+            return {"op": "register-result", "ok": False}
+        ok = self.state.register(session.name, X_M)
+        self.log.info("%s: register X_M=%s %s", session.name, short(X_M),
+                      "accepted" if ok else "REFUSED (a login key is already stored)")
+        return {"op": "register-result", "ok": ok}
+
+    def login_failed(self, session: Session, why: str) -> dict:
+        self.log.warning("%s: login FAILED: %s", session.name, why)
+        return {"op": "login-result", "ok": False}
+
+    def on_login_interactive(self, session: Session, message: dict) -> dict:
+        """Move 1: keep the member's R first, only then mint the challenge e."""
+        session.R = session.e = None
+        R = parse_hex(message.get("R"), ELEMENT_HEX_DIGITS)
+        if R is None or not is_valid_element(R):
+            return self.login_failed(session, "R is missing or not a group element")
+        if session.name not in self.state.registered:
+            return self.login_failed(session, "no login key registered")
+        bits = 8 if self.weak == "short-challenge" else 128
+        session.R = R
+        session.e = secrets.randbits(bits)
+        self.log.info("%s: login (interactive): R=%s stored, challenge e=%s%s", session.name,
+                      short(R), short(session.e), " (SHORT, weak)" if bits == 8 else "")
+        return {"op": "login-challenge", "e": format(session.e, "x")}
+
+    def on_login_proof(self, session: Session, message: dict) -> dict:
+        """Move 3: check z against the STORED R and e; both are used up."""
+        R, e = session.R, session.e
+        session.R = session.e = None
+        if R is None or e is None:
+            return self.login_failed(session, "login-proof without a stored R and challenge")
+        z = parse_hex(message.get("z"), ELEMENT_HEX_DIGITS)
+        if z is None:
+            return self.login_failed(session, "z is not valid hex")
+        X_M = self.state.registered[session.name]
+        ok = verify_interactive_login(R, z, e, X_M, P, Q, G)
+        session.logged_in = session.logged_in or ok
+        self.log.info("%s: login (interactive): R=%s e=%s z=%s -> %s", session.name,
+                      short(R), short(e), short(z), "OK" if ok else "FAILED")
+        return {"op": "login-result", "ok": ok}
+
+    def on_nonce_start(self, session: Session, message: dict) -> dict:
+        session.N = self.state.nonces.issue()
+        self.log.info("%s: login (non-interactive): issued N=%s", session.name, short(session.N))
+        return {"op": "login-nonce", "N": format(session.N, "x")}
+
+    def on_nonce_proof(self, session: Session, message: dict) -> dict:
+        N, session.N = session.N, None
+        if N is None and self.weak != "no-nonce":
+            return self.login_failed(session, "proof without an issued nonce")
+        N = 0 if N is None else N
+        if not self.state.nonces.consume(N):
+            return self.login_failed(session, f"nonce N={short(N)} already used or never issued")
+        R = parse_hex(message.get("R"), ELEMENT_HEX_DIGITS)
+        z = parse_hex(message.get("z"), ELEMENT_HEX_DIGITS)
+        if R is None or z is None:
+            return self.login_failed(session, "R or z is not valid hex")
+        if session.name not in self.state.registered:
+            return self.login_failed(session, "no login key registered")
+        X_M = self.state.registered[session.name]
+        ok = verify_noninteractive_login(session.name, R, z, N, X_M, P, Q, G)
+        session.logged_in = session.logged_in or ok
+        self.log.info("%s: login (non-interactive): N=%s R=%s z=%s -> %s", session.name,
+                      short(N), short(R), short(z), "OK" if ok else "FAILED")
+        return {"op": "login-result", "ok": ok}
+
+    def on_request(self, session: Session, message: dict) -> dict:
+        request = message.get("request")
+        if not session.logged_in:
+            self.log.warning("%s: request REJECTED: not logged in", session.name)
+            return {"op": "request-result", "ok": False}
+        ok = self.state.accept_request(session.name, session.public_key, request)
+        seq = request.get("seq") if isinstance(request, dict) else None
+        self.log.info("%s: request seq=%.30s op=%s -> %s", session.name, repr(seq), op_of(request),
+                      "ACCEPTED, added to ledger" if ok else "REJECTED")
+        return {"op": "request-result", "ok": ok}
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--name", default="server")
+    parser = argparse.ArgumentParser(description="Treasury server")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=SERVER_PORT)
-    parser.add_argument("--weak", choices=sorted(__import__("treasury.config", fromlist=["WEAKNESS_NAMES"]).WEAKNESS_NAMES))
+    parser.add_argument("--weak", choices=sorted(WEAKNESS_NAMES | {NO_ENCRYPTION}))
+    parser.add_argument("--key-dir", type=Path, default=program_dir("server"),
+                        help="folder with private_key.pem and cert.json")
+    parser.add_argument("--founder-pub", type=Path, default=None,
+                        help="default: <key-dir>/founder.pub")
     args = parser.parse_args()
     validate_group()
-    logger = get_logger(args.name)
-    if args.weak:
-        logger.warning("weakness requested: %s (implement the matching deliberate weakness)", args.weak)
-    serve_forever(handle, args.host, args.port, logger)
+    log = get_logger("server")
+    if args.weak in SERVER_WEAKNESSES:
+        log.warning("WEAK MODE: %s", args.weak)
+    elif args.weak:
+        log.warning("weakness %s has no effect in the server (Milestone 1)", args.weak)
+    identity = load_identity(args.key_dir, args.founder_pub or args.key_dir / "founder.pub")
+    server = Server(identity, log, args.host, args.port,
+                    args.weak if args.weak in SERVER_WEAKNESSES else None)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log.info("stopped")
 
 
 if __name__ == "__main__":

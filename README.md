@@ -52,4 +52,93 @@ source venv/bin/activate   # or venv\Scripts\activate on Windows
 pip install -r requirements.txt
 ```
 
-Commands for running each program, milestone, and attack will be added here by **D** once each piece is working — this section is intentionally incomplete until then.
+Commands for running each program, Milestone 1, and attack A1 are in the **Milestone 1** section below.
+
+## Milestone 1 — Secure channel and login
+
+### Start the programs
+
+Four terminals, in order, each with the virtual environment activated:
+
+```bash
+# Terminal 1 — one-time setup
+python -m treasury.founder --reset --n 4
+
+# Terminal 2 — leave running
+python -m treasury.server
+
+# Terminal 3 — exits after its one request
+python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
+
+# Terminal 4 — exits after its one request
+python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
+```
+
+This brings up the founder (once), the server, and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request — covering the M1 "Show live" checklist (both login modes, signed requests in the ledger).
+
+### A1 — MITM on the unsigned handshake
+
+**Weak mode:**
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server --weak unsigned-handshake
+python -m treasury.mallory --attack A1 --weak unsigned-handshake
+python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake
+```
+
+**Tamper check** (shows a signed request can't be altered even in weak mode):
+
+```bash
+python -m treasury.mallory --attack A1 --weak unsigned-handshake --tamper-field amount --tamper-value 5000
+```
+
+**Secure mode** (drop `--weak` from server and member only):
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server
+python -m treasury.mallory --attack A1 --weak unsigned-handshake
+python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza
+```
+
+### Making the captures
+
+Wireshark: loopback interface (on Windows, "Adapter for loopback traffic capture"; on macOS, `lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below; clear `runtime/` first so the logs hold only that one run.
+
+```bash
+rm -rf runtime
+```
+
+**1_plain** (plaintext, no encryption):
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server --weak no-encryption
+python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza --weak no-encryption
+```
+
+**2_secure** (same run, secure version):
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server
+python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
+```
+
+**3_A1_mitm**: the A1 weak-mode sequence above. `founder.log` in this folder holds a first setup at 15:57:20, then `--reset` at 15:57:34; the capture is the second run.
+
+**6_replayed_frame**:
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server --weak unsigned-handshake
+python -m treasury.mallory --attack A1 --weak unsigned-handshake --replay-nth 1
+python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake
+```
+
+After each capture: save the `.pcapng` into its own folder under `captures/`, then copy that run's logs in:
+
+```bash
+cp runtime/logs/*.log captures/<folder-name>/
+```

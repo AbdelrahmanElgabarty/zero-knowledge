@@ -19,6 +19,8 @@ founder_secret*
 
 # Logs (keep sample logs you intend to submit elsewhere, e.g. captures/)
 *.log
+# ...except the logs that belong with each capture (they are part of the submission)
+!captures/**/*.log
 
 # OS/editor cruft
 .DS_Store
@@ -28,3 +30,5 @@ founder_secret*
 # Per-session AI coordinator state — not useful to other members or their agents
 .handoff/
 A_PROGRESS.md
+
+runtime/

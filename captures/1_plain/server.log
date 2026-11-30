@@ -1,0 +1,19 @@
+server   19:27:59  WEAK MODE: no-encryption
+server   19:27:59  listening on port 5050
+server   19:28:03  M1: certificate OK (group 16003070-16006612-16007284-16008929)
+server   19:28:03  M1: sent server certificate, Y=048567e8 sig=30440220
+server   19:28:03  M1: member signature OK: X=04609a59 Y=048567e8
+server   19:28:03  M1: connected
+server   19:28:03  M1: PLAIN frame received, op='register'
+server   19:28:03  M1: register X_M=8b249d0c accepted
+server   19:28:03  M1: PLAIN frame sent, op=register-result
+server   19:28:03  M1: PLAIN frame received, op='login-interactive'
+server   19:28:03  M1: login (interactive): R=4ac4d5be stored, challenge e=9fba48eb
+server   19:28:03  M1: PLAIN frame sent, op=login-challenge
+server   19:28:03  M1: PLAIN frame received, op='login-proof'
+server   19:28:03  M1: login (interactive): R=4ac4d5be e=9fba48eb z=64b81732 -> OK
+server   19:28:03  M1: PLAIN frame sent, op=login-result
+server   19:28:03  M1: PLAIN frame received, op='request'
+server   19:28:03  M1: request seq=1 op='spend' -> ACCEPTED, added to ledger
+server   19:28:03  M1: PLAIN frame sent, op=request-result
+server   19:28:03  connection 54874 ended

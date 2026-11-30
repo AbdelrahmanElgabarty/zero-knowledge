@@ -1,0 +1,140 @@
+# Wire protocol (Milestone 1)
+
+Everything here is what `treasury/member.py` sends and what `treasury/server.py`
+answers. The server listens on `127.0.0.1:5050`.
+
+## Conventions
+
+- **Framing.** Every message on the socket is a 4-byte big-endian length followed
+  by that many bytes (`treasury/framing.py`). Plain frames hold JSON
+  (`send_json` / `recv_json`). Encrypted frames hold raw bytes
+  (`send_bytes` / `recv_bytes`).
+- **Numbers.** `X_M`, `R`, `z`, `e` and `N` are lowercase hex
+  strings without `0x`. `X`, `Y` (P-256 points) are hex of the uncompressed
+  point. Signatures are hex of the DER ECDSA signature (SHA-256).
+- **Signed bytes.** Everything signed or hashed is
+  `json.dumps(value, sort_keys=True, separators=(",", ":")).encode()`.
+- `GROUP` is the sorted student IDs joined with `-`. It is in every certificate
+  and every signed transcript.
+- **Group.** RFC 3526 group 14: `p` (2048 bits), `q = (p-1)/2`, `g = 4`. A
+  received group element `u` is accepted only if `1 < u < p` and `u^q mod p == 1`.
+
+## 1. Handshake (plain JSON frames)
+
+| # | From | Message |
+|---|------|---------|
+| 1 | member | `{"cert": <member certificate>, "X": <hex P-256 point>}` |
+| 2 | server | `{"cert": <server certificate>, "Y": <hex P-256 point>, "sig": <hex>}` |
+| 3 | member | `{"sig": <hex>}` |
+
+A certificate is `{"group", "name", "public_key" (PEM), "expires" (YYYY-MM-DD), "sig"}`,
+signed by the founder over the other four fields.
+
+- Step 2 `sig` is the server's signature over `["hs-server", GROUP, name, X, Y]`.
+- Step 3 `sig` is the member's signature over `["hs-member", GROUP, name, X, Y]`.
+- `name` is the member name in the member's certificate (`M1`, `M2`, ...).
+
+The server refuses (closes the connection, no reply) if the member certificate
+has a bad founder signature, the wrong group, an expired date, or a name that is
+not `M<number>`, or if `X` is not a P-256 point, or if the step 3 signature is
+wrong. The member refuses if the server certificate (name `server`) or the
+step 2 signature is bad. Each side's ephemeral private key is erased after the
+shared secret is derived.
+
+**Keys.** `ECDH(y, X)` then HKDF-SHA256, no salt,
+`info = "ICS505|" + GROUP + "|channel|" + SHA256(canonical(["hs", GROUP, name, X, Y]))`,
+64 bytes: the first 32 are the member-to-server key, the last 32 the
+server-to-member key.
+
+## 2. Encrypted frames
+
+After the handshake every frame is `send_bytes` of
+`nonce (12 bytes) || AES-256-GCM ciphertext+tag`. The nonce is a big-endian
+counter per direction, starting at 0. The plaintext is a JSON object with an
+`"op"` field. A wrong counter (replay, reorder, skip) or a failed tag closes
+the connection. Every message below gets exactly one reply.
+
+### register
+
+```
+member -> {"op": "register", "X_M": "<lowercase hex>"}
+server -> {"op": "register-result", "ok": true|false}
+```
+
+`ok` is false if `X_M` is not a valid group element or the name already has an
+`X_M`. The server keeps the first `X_M` per name, in memory only.
+
+### Interactive login
+
+```
+member -> {"op": "login-interactive", "R": <hex>}
+server -> {"op": "login-challenge", "e": <hex>}          (e is 128 bits)
+member -> {"op": "login-proof", "z": <hex>}
+server -> {"op": "login-result", "ok": true|false}
+```
+
+The server stores `R`, then makes `e`, and checks `g^z = R * X_M^e mod p` with
+the stored `R` and `e` (both used once). Any other `R` field in `login-proof` is
+ignored. If `R` is bad, or the name has no `X_M`, the server answers
+`{"op": "login-result", "ok": false}` instead of `login-challenge`.
+
+### Non-interactive login
+
+```
+member -> {"op": "login-noninteractive-start"}
+server -> {"op": "login-nonce", "N": <hex>}              (N is 128 bits, fresh)
+member -> {"op": "login-noninteractive-proof", "R": <hex>, "z": <hex>}
+server -> {"op": "login-result", "ok": true|false}
+```
+
+`e = H("login", name, X_M, R, N)` with `H` from `treasury/encoding.py`. The
+check is `g^z = R * X_M^e mod p`. Each `N` works once; a proof sent again, or
+on another connection, gets `ok: false`.
+
+### Signed request
+
+```
+member -> {"op": "request", "request": {"op", "seq", "body", "sig"}}
+server -> {"op": "request-result", "ok": true|false}
+```
+
+The request has exactly these four fields. `sig` is the member's signature over
+`["request", GROUP, name, seq, op, body]`. `GROUP` and `name` are signed but not
+sent: the server uses its own `GROUP` and the name from the member's certificate
+on this connection, so a request signed for another name or group fails, and a
+request that carries `group` or `name` fields is refused. The server accepts
+only if the member logged in on this connection, the signature is valid, and
+`seq` is greater than the last accepted `seq` for that member. Accepted requests
+are appended to the ledger.
+
+### Closing
+
+Any frame the server cannot read (bad JSON, unknown `op`, bad counter, bad tag)
+closes the connection without a reply. A member that is not accepted (login or
+request) gets `ok: false` and the connection stays open.
+
+## 3. `--weak` flags the server honors
+
+| Flag | Server behavior |
+|------|-----------------|
+| `unsigned-handshake` | does not check the member's step 3 signature |
+| `fixed-nonce` | always sends the same `N`, never marks it used |
+| `short-challenge` | interactive `e` is 8 bits |
+| `no-nonce` | `N` is always `0`, no nonce is needed or checked |
+| `no-encryption` | after the handshake, frames are plain JSON (see below) |
+
+Without a flag the server does the opposite of each row.
+
+`no-encryption` is not in `config.WEAKNESS_NAMES`; `server.py` and `member.py`
+each add it themselves. It is for capture 1 (`1_plain`).
+
+### Plain mode (`--weak no-encryption`)
+
+Run it on both programs (`server --weak no-encryption`, `member --weak no-encryption`).
+The handshake in section 1 is unchanged and still signed. After it, no session
+keys are used: every message of section 2 travels as a plain JSON frame
+(4-byte length plus JSON, as in `send_json`), so `R`, `z`, `X_M` and the signed
+request are readable in Wireshark. The same handlers and checks run. The server
+logs `WEAK MODE: no-encryption` at start and one `PLAIN frame` line per message.
+A server without the flag still treats such a frame as an encrypted one and
+closes the connection (`unexpected counter`).

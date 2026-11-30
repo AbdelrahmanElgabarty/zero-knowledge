@@ -44,3 +44,24 @@ def recv_json(sock: socket.socket) -> Any:
         return json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ProtocolError("Frame does not contain valid UTF-8 JSON") from exc
+
+
+def send_bytes(sock: socket.socket, payload: bytes) -> None:
+    """Length-prefixed raw bytes: used for the encrypted frames (nonce + ciphertext)."""
+    if len(payload) > MAX_FRAME_BYTES:
+        raise ProtocolError(f"Frame too large: {len(payload)} bytes")
+    sock.sendall(struct.pack(">I", len(payload)) + payload)
+
+
+def recv_bytes(sock: socket.socket) -> bytes | None:
+    """Inverse of send_bytes; None when the peer closed the connection."""
+    header = recv_exact(sock, 4)
+    if not header:
+        return None
+    (length,) = struct.unpack(">I", header)
+    if length == 0 or length > MAX_FRAME_BYTES:
+        raise ProtocolError(f"Invalid frame length: {length}")
+    payload = recv_exact(sock, length)
+    if not payload:
+        raise ProtocolError("Connection closed before frame payload")
+    return payload

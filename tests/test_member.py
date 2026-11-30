@@ -51,6 +51,12 @@ def sign(key, value):
     return key.sign(canonical_json(value), ec.ECDSA(hashes.SHA256())).hex()
 
 
+def send_ignoring_hang_up(sock, data):
+    """sendall that stops quietly if the other side has closed."""
+    with contextlib.suppress(OSError):
+        sock.sendall(data)
+
+
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         self.server_key, self.member_key = generate_p256_keypair(), generate_p256_keypair()
@@ -140,9 +146,20 @@ class HandshakeTests(unittest.TestCase):
                 ours, theirs = socket.socketpair()
                 with ours, theirs:
                     ours.settimeout(5)
-                    theirs.sendall(len(payload).to_bytes(4, "big") + payload)
+                    theirs.settimeout(5)
+                    # The frame is far bigger than a socket pair holds on some
+                    # systems (about 16 KB on macOS), so it is sent from its own
+                    # thread while the member reads; sent first, it would block
+                    # forever waiting for a reader.
+                    sender = threading.Thread(
+                        target=send_ignoring_hang_up,
+                        args=(theirs, len(payload).to_bytes(4, "big") + payload), daemon=True)
+                    sender.start()
                     with self.assertRaises((member.HandshakeError, ProtocolError)):
                         member.do_handshake(ours, self.identity, Log())
+                    ours.close()  # wakes the sender if the member stopped reading
+                    sender.join(5)
+                    self.assertFalse(sender.is_alive())
 
     def test_refused_certificate_stops_the_handshake(self):
         for weak in (None, member.UNSIGNED_HANDSHAKE):
@@ -260,9 +277,11 @@ class RoundTripServer:
         if op == "register":
             first = self.registered is None
             if first:
-                # docs/WIRE_PROTOCOL.md: X_M is a JSON integer
-                assert type(m["X_M"]) is int and pow(m["X_M"], self.q, self.p) == 1
-                self.registered = m["X_M"]
+                # docs/WIRE_PROTOCOL.md: X_M is a lowercase hex string
+                assert isinstance(m["X_M"], str) and m["X_M"] == m["X_M"].lower()
+                X_M = int(m["X_M"], 16)
+                assert pow(X_M, self.q, self.p) == 1
+                self.registered = X_M
             return {"op": "register-result", "ok": first}
         if op == "login-interactive":
             self.R, self.e = int(m["R"], 16), secrets.randbits(128)
@@ -353,7 +372,7 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual([set(m) for m in self.server.messages], [
             {"op", "X_M"}, {"op", "R"}, {"op", "z"}, {"op"}, {"op", "R", "z"}, {"op", "request"}])
         self.assertEqual(set(self.server.messages[-1]["request"]),
-                         {"group", "name", "seq", "op", "body", "sig"})
+                         {"seq", "op", "body", "sig"})
         everything = json.dumps(self.server.messages) + "\n".join(self.log.lines)
         self.assertNotIn(format(x_M, "x"), everything)
         self.assertNotIn(str(x_M), everything)

@@ -25,8 +25,8 @@ from .channel import (
     public_key_from_hex, public_key_to_hex,
 )
 from .config import (
-    DATA_DIR, GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
-    WEAKNESS_NAMES, validate_group,
+    GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
+    WEAKNESS_NAMES, program_dir, validate_group,
 )
 from .encoding import H, canonical_json
 from .framing import ProtocolError, recv_json, send_json
@@ -321,8 +321,7 @@ class MemberClient:
     def register(self) -> bool:
         """Send X_M. The server keeps the first X_M it receives for a name."""
         X_M = self.store.X_M
-        # A JSON integer, not hex: docs/WIRE_PROTOCOL.md and server.py require it.
-        result = self._exchange({"op": "register", "X_M": X_M}, "register-result")
+        result = self._exchange({"op": "register", "X_M": format(X_M, "x")}, "register-result")
         ok = result.get("ok") is True
         if ok:
             self.store.set_registered(True)
@@ -404,9 +403,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="send X_M again (the server's registrations do not survive a restart)")
     parser.add_argument("--spend", type=positive_int, metavar="AMOUNT", help="send a spend request")
     parser.add_argument("--reason", default="", help="reason for --spend")
-    parser.add_argument("--private-key", type=Path, help="default: runtime/data/<name>/private_key.pem")
-    parser.add_argument("--certificate", type=Path, help="default: runtime/data/<name>/certificate.json")
-    parser.add_argument("--founder-pub", type=Path, default=DATA_DIR / "founder.pub")
+    # Defaults are where founder.py puts this member's files: runtime/<name>/
+    parser.add_argument("--private-key", type=Path, help="default: runtime/<name>/private_key.pem")
+    parser.add_argument("--certificate", type=Path, help="default: runtime/<name>/cert.json")
+    parser.add_argument("--founder-pub", type=Path, help="default: runtime/<name>/founder.pub")
     return parser
 
 
@@ -435,12 +435,12 @@ def main() -> None:
     elif args.weak:
         log.warning("weakness %s has no effect in member.py (Milestone 1)", args.weak)
 
-    directory = DATA_DIR / args.name
+    directory = program_dir(args.name)
     try:
         identity = load_identity(args.name,
                                  args.private_key or directory / "private_key.pem",
-                                 args.certificate or directory / "certificate.json",
-                                 args.founder_pub)
+                                 args.certificate or directory / "cert.json",
+                                 args.founder_pub or directory / "founder.pub")
         store = MemberStore(directory, args.name)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         log.error("cannot load key material (%s); the founder must issue it first", exc)

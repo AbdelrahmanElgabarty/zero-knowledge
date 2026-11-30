@@ -68,5 +68,19 @@ class ChannelTests(unittest.TestCase):
             server_channel.decrypt(skipped)  # expects counter 0, got 1
 
 
+
+class PointEncodingTests(unittest.TestCase):
+    def test_only_uncompressed_points_are_accepted(self):
+        key = channel.generate_p256_keypair().public_key()
+        uncompressed = channel.public_key_to_hex(key)
+        self.assertEqual(len(uncompressed), 130)
+        channel.public_key_from_hex(uncompressed)  # fine
+        compressed = key.public_bytes(
+            channel.serialization.Encoding.X962,
+            channel.serialization.PublicFormat.CompressedPoint).hex()
+        for bad in (compressed, uncompressed[2:], "", None, 5):
+            with self.assertRaises((ValueError, TypeError)):
+                channel.public_key_from_hex(bad)
+
 if __name__ == "__main__":
     unittest.main()

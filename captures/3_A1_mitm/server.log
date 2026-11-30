@@ -1,0 +1,11 @@
+server   15:57:50  WEAK MODE: unsigned-handshake
+server   15:57:50  listening on port 5050
+server   15:58:09  M1: certificate OK (group 16003070-16006612-16007284-16008929)
+server   15:58:09  M1: sent server certificate, Y=04020486 sig=(none)
+server   15:58:09  M1: member signature NOT checked (weak): X=044d2478 Y=04020486
+server   15:58:09  M1: connected, secure channel up
+server   15:58:10  M1: register X_M=1ab9ab07 accepted
+server   15:58:10  M1: login (interactive): R=fdd75c26 stored, challenge e=c49eb5b7
+server   15:58:10  M1: login (interactive): R=fdd75c26 e=c49eb5b7 z=318395fc -> OK
+server   15:58:10  M1: request seq=1 op='spend' -> ACCEPTED, added to ledger
+server   15:58:10  connection 57631 ended
