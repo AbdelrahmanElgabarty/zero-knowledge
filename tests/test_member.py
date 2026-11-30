@@ -1,6 +1,6 @@
 """Member side of Milestone 1, against a hand-written server over a real socket.
 
-verify_certificate is not on develop yet, so it is replaced here; everything
+The certificate check (check_certificate) is replaced here; everything
 else in the handshake and channel (signatures, ECDH, HKDF, AES-GCM) is real.
 RoundTripTests also needs p, q, g, send_bytes/recv_bytes and sign_request: it
 supplies them only while develop does not have them.
@@ -88,7 +88,7 @@ class HandshakeTests(unittest.TestCase):
         thread = threading.Thread(target=server, daemon=True)
         thread.start()
         try:
-            with mock.patch.object(member, "verify_certificate", return_value=certificate_ok) as check:
+            with mock.patch.object(member, "check_certificate", return_value=(certificate_ok, "test reason")) as check:
                 channel = member.do_handshake(ours, self.identity, Log(), weak)
                 check.assert_called_once()
                 self.assertEqual(check.call_args.args[2], "server")
@@ -324,7 +324,7 @@ class RoundTripTests(unittest.TestCase):
             requests.sign_request(self.member_key, GROUP, "M1", 1, "probe", {})
         except NotImplementedError:
             self.patch(member, sign_request=signed_request)
-        self.patch(member, verify_certificate=lambda *args: True)
+        self.patch(member, check_certificate=lambda *args: (True, "test"))
         self.server = RoundTripServer(config.p, config.q, config.g)
         self.addCleanup(self.server.listener.close)
         directory = tempfile.TemporaryDirectory()

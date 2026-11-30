@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import config, framing
-from .certificates import PUBLIC_KEY_FILE, create_own_key_pair, verify_certificate
+from .certificates import PUBLIC_KEY_FILE, check_certificate, create_own_key_pair
 from .channel import (
     ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
     public_key_from_hex, public_key_to_hex,
@@ -178,11 +178,20 @@ def _signature_ok(public_key, transcript: list, signature_hex) -> bool:
         return False
 
 
-def _certificate_ok(certificate, founder_public_key, expected_name: str) -> bool:
+def _certificate_check(certificate, founder_public_key, expected_name: str) -> tuple[bool, str]:
+    """(accepted, reason); the reason names the values involved, for the log."""
     try:
-        return verify_certificate(certificate, founder_public_key, expected_name)
+        return check_certificate(certificate, founder_public_key, expected_name)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return False  # wrong types inside the certificate
+        return False, "malformed certificate"  # wrong types inside the certificate
+
+
+def _wire_short(value) -> str:
+    """First 8 hex digits of a value from the wire; anything that is not hex is
+    shown with repr, so it cannot break or fake a log line."""
+    if not isinstance(value, str):
+        return type(value).__name__
+    return value[:8] if _LOWER_HEX.fullmatch(value[:8]) else repr(value[:8])
 
 
 def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None = None) -> SecureChannel:
@@ -207,14 +216,18 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
             raise HandshakeError("malformed server reply")
 
         certificate, Y_hex = reply.get("cert"), reply.get("Y")
-        if not _certificate_ok(certificate, identity.founder_public_key, "server"):
-            raise HandshakeError("server certificate REJECTED")
-        log.info("handshake: server certificate OK (group %s)", certificate["group"])
+        cert_sig = certificate.get("sig") if isinstance(certificate, dict) else None
+        accepted, reason = _certificate_check(certificate, identity.founder_public_key, "server")
+        if not accepted:
+            raise HandshakeError(f"server certificate REJECTED: {reason[:200]!r} "
+                                 f"sig={_wire_short(cert_sig)}")
+        log.info("handshake: server certificate OK (group %s) founder sig=%s",
+                 certificate["group"], short(cert_sig))
 
         try:
             Y = public_key_from_hex(Y_hex)
         except (TypeError, ValueError) as exc:
-            raise HandshakeError("Y is not a point on P-256") from exc
+            raise HandshakeError(f"Y={_wire_short(Y_hex)} is not a point on P-256") from exc
 
         if weak == UNSIGNED_HANDSHAKE:
             log.warning("handshake: Y=%s accepted WITHOUT a server signature (weak)", short(Y_hex))
@@ -225,7 +238,8 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
             if not _signature_ok(server_key, ["hs-server", GROUP, name, X_hex, Y_hex], signature):
                 raise HandshakeError(
                     f"server signature {'INVALID' if signature else 'MISSING'}: "
-                    f"X={short(X_hex)} Y={short(Y_hex)}")
+                    f"X={short(X_hex)} Y={short(Y_hex)}"
+                    + (f" sig={_wire_short(signature)}" if signature else ""))
             log.info("handshake: server signature OK: X=%s Y=%s sig=%s",
                      short(X_hex), short(Y_hex), short(signature))
             member_signature = _sign(identity.private_key,
