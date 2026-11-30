@@ -319,11 +319,11 @@ class Server:
             "login-proof": self.on_login_proof,
             "login-noninteractive-start": self.on_nonce_start,
             "login-noninteractive-proof": self.on_nonce_proof,
-            "request": self.on_request,
         }
-        handler = handlers.get(message["op"])
-        if handler is None:
-            raise ProtocolError(f"unknown op {message['op'][:20]!r}")
+        # Any op that is not a control op is a signed request: the message itself
+        # is {"op", "seq", "body", "sig"} (handout, "Signed requests"). A request
+        # cannot use a control op name; that name is handled as the control message.
+        handler = handlers.get(message["op"], self.on_request)
         return handler(session, message)
 
     def on_register(self, session: Session, message: dict) -> dict:
@@ -401,14 +401,15 @@ class Server:
         return {"op": "login-result", "ok": ok}
 
     def on_request(self, session: Session, message: dict) -> dict:
-        request = message.get("request")
-        sig = short_sig(request.get("sig")) if isinstance(request, dict) else "(none)"
+        """The message is the request itself: {"op", "seq", "body", "sig"}."""
+        request = message
+        sig = short_sig(request.get("sig"))
         if not session.logged_in:
             self.log.warning("%s: request REJECTED: not logged in, sig=%s", session.name, sig)
             return {"op": "request-result", "ok": False}
         ok = self.state.accept_request(session.name, session.public_key, request)
-        seq = request.get("seq") if isinstance(request, dict) else None
-        body = request.get("body") if isinstance(request, dict) else None
+        seq = request.get("seq")
+        body = request.get("body")
         self.log.info("%s: request seq=%.30s op=%s body=%.80r sig=%s -> %s", session.name,
                       repr(seq), op_of(request), body, sig,
                       "signature OK, ACCEPTED, added to ledger" if ok

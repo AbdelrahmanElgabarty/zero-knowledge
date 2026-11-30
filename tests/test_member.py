@@ -28,6 +28,7 @@ from treasury.channel import (
 from treasury.config import GROUP
 from treasury.encoding import H, canonical_json
 from treasury.framing import ProtocolError, recv_json, send_json
+from treasury.requests import CONTROL_OPS
 
 
 class Log:
@@ -295,8 +296,8 @@ class RoundTripServer:
             R = int(m["R"], 16)
             return self._proof_ok(R, int(m["z"], 16),
                                   H("login", "M1", self.registered or 1, R, self.N, q=self.q))
-        assert op == "request", op
-        r = m["request"]
+        assert op not in CONTROL_OPS, op
+        r = m  # any other op is a request: the message is {"op", "seq", "body", "sig"}
         try:
             self.member_key.verify(
                 bytes.fromhex(r["sig"]),
@@ -358,7 +359,7 @@ class RoundTripTests(unittest.TestCase):
             x_M = c.store.x_M
         self.assertEqual(self.ops(), [
             "register", "login-interactive", "login-proof", "login-noninteractive-start",
-            "login-noninteractive-proof", "request", "request"])
+            "login-noninteractive-proof", "spend", "spend"])
         self.assertEqual(self.server.logins, [True, True])
         self.assertEqual(self.server.ledger, [(1, "spend", {"amount": 50, "reason": "pizza"}),
                                               (2, "spend", {"amount": 5, "reason": "tea"})])
@@ -370,9 +371,9 @@ class RoundTripTests(unittest.TestCase):
             c.send_request("spend", {"amount": 50})
             x_M = c.store.x_M
         self.assertEqual([set(m) for m in self.server.messages], [
-            {"op", "X_M"}, {"op", "R"}, {"op", "z"}, {"op"}, {"op", "R", "z"}, {"op", "request"}])
-        self.assertEqual(set(self.server.messages[-1]["request"]),
-                         {"seq", "op", "body", "sig"})
+            {"op", "X_M"}, {"op", "R"}, {"op", "z"}, {"op"}, {"op", "R", "z"},
+            {"op", "seq", "body", "sig"}])
+        self.assertEqual(self.server.messages[-1]["op"], "spend")
         everything = json.dumps(self.server.messages) + "\n".join(self.log.lines)
         self.assertNotIn(format(x_M, "x"), everything)
         self.assertNotIn(str(x_M), everything)
@@ -416,12 +417,12 @@ class RoundTripTests(unittest.TestCase):
         with self.client() as c:  # a new run, with the stored state
             c.login_noninteractive()
             self.assertTrue(c.send_request("spend", {"amount": 3}))
-        seqs = [m["request"]["seq"] for m in self.server.messages if m["op"] == "request"]
+        seqs = [m["seq"] for m in self.server.messages if m["op"] == "spend"]
         self.assertEqual(seqs, [1, 2, 3])
 
     def test_server_hanging_up_in_the_middle_closes_the_connection(self):
         for op in ("register", "login-interactive", "login-proof", "login-noninteractive-start",
-                   "login-noninteractive-proof", "request"):
+                   "login-noninteractive-proof", "spend"):
             with self.subTest(op):
                 self.server.hang_up_on = op
                 c = self.client()

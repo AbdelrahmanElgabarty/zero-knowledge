@@ -35,7 +35,7 @@ from .login import (
     make_interactive_commitment, make_interactive_response,
     make_noninteractive_response, register_login_secret,
 )
-from .requests import sign_request
+from .requests import CONTROL_OPS, sign_request
 
 # p, q, g (founder role) and send_bytes/recv_bytes (server role) are not on
 # develop yet, so they are looked up in their modules when they are used.
@@ -368,11 +368,13 @@ class MemberClient:
 
     def send_request(self, op: str, body: dict) -> bool:
         """Sign and send one request; True if the server accepted it."""
+        if op in CONTROL_OPS:
+            raise MemberError(f"op {op!r} is reserved for a control message, not a request")
         seq = self.store.next_seq()
         request = sign_request(self.identity.private_key, GROUP, self.identity.name, seq, op, body)
         self.log.info("request %s seq %d %s %s: sending, sig=%s", self.identity.name, seq, op,
                       json.dumps(body), short_sig(request["sig"]))
-        result = self._exchange({"op": "request", "request": request}, "request-result")
+        result = self._exchange(request, "request-result")
         ok = result.get("ok") is True
         self.log.info("request %s seq %d %s: %s by the server", self.identity.name, seq, op,
                       "accepted" if ok else "REJECTED")

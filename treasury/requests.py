@@ -11,6 +11,12 @@ from .encoding import canonical_json
 # name from the logged-in session.
 REQUEST_FIELDS = {"op", "seq", "body", "sig"}
 
+# The request is the whole message, so its own op sits at the top level. These op
+# names are reserved for the control messages (register and the logins) and are
+# never requests: a message with one of them is handled as that control message.
+CONTROL_OPS = frozenset({"register", "login-interactive", "login-proof",
+                         "login-noninteractive-start", "login-noninteractive-proof"})
+
 
 def request_transcript(group: str, name: str, seq: int, op: str, body: dict) -> list:
     return ["request", group, name, seq, op, body]
