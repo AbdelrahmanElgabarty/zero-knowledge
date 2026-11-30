@@ -1,15 +1,15 @@
-mallory  08:48:36  [A1] Mallory listening on 127.0.0.1:6000 (group=16003070-16006612-16007284-16008929), will impersonate whoever connects to the real server at 127.0.0.1:5050
-mallory  08:48:41  === New connection from ('127.0.0.1', 61642) -- starting A1 MITM ===
-mallory  08:48:41  [A1][member-side] step 1 RECEIVED: name=M1 X=04d37edf cert_sig=30450221
-mallory  08:48:41  [A1][server-side] step 1 SENT (impersonating M1): X_mallory=04754a0d
-mallory  08:48:41  [A1][server-side] step 2 RECEIVED from REAL server: cert_name=server Y=046a3d24 sig=30450221 (this certificate is genuine)
-mallory  08:48:41  [A1][member-side] step 2 SENT to M1: real server cert + Y_mallory=04eb3de4 + EMPTY signature -- this is the forgery
-mallory  08:48:41  [A1][member-side] step 3 RECEIVED from M1: sig=(empty)
-mallory  08:48:41  [A1][server-side] step 3 SENT to real server: EMPTY signature (works only because the server is weak)
-mallory  08:48:41  [A1] Both fake handshakes complete for M1. Two independent AES-256-GCM channels established -- M1 and the real server each believe they're talking directly to each other.
-mallory  08:48:41  [A1][PLAINTEXT] M1 -> Mallory -> server | op=register | full={'op': 'register', 'X_M': 21289319501794134699937102330943704876708757757194144038983958443819748364572461677184845133330552806558920760825605056649032392819035590887618682932579371634890809458818202793241980062889404532887515524672431221372400574572935135173832873469162808656698529718035922707457166276368473901995834069936902261887616735784345017527098043851564106768768171603860588442335378476226305182546002610738658275427409704230362059612039233336065940413574136708699080178255000239074272253200576671182075819058608357369430003611488318217447549763283024308824761612109097533210656042744703207391432541192224348127878730283932342239425}
-mallory  08:48:41  [A1][REPLAY] resending frame #1 verbatim (same nonce, same ciphertext) -- expect the receiver to close the connection on the repeated counter
-mallory  08:48:41  [A1][PLAINTEXT] server -> Mallory -> M1 | op=register-result | full={'op': 'register-result', 'ok': True}
-mallory  08:48:41  [A1] server -> Mallory -> M1: peer closed the connection
-mallory  08:48:41  [A1] M1 -> Mallory -> server: peer closed the connection
-mallory  08:48:41  === Connection from ('127.0.0.1', 61642) finished ===
+mallory  16:00:03  [A1] Mallory listening on 127.0.0.1:6000 (group=16003070-16006612-16007284-16008929), will impersonate whoever connects to the real server at 127.0.0.1:5050
+mallory  16:00:08  === New connection from ('127.0.0.1', 57696) -- starting A1 MITM ===
+mallory  16:00:08  [A1][member-side] step 1 RECEIVED: name=M1 X=0419108f cert_sig=30450221
+mallory  16:00:08  [A1][server-side] step 1 SENT (impersonating M1): X_mallory=04cde907
+mallory  16:00:08  [A1][server-side] step 2 RECEIVED from REAL server: cert_name=server Y=04072a90 sig= (this certificate is genuine)
+mallory  16:00:08  [A1][member-side] step 2 SENT to M1: real server cert + Y_mallory=04adc885 + EMPTY signature -- this is the forgery
+mallory  16:00:08  [A1][member-side] step 3 RECEIVED from M1: sig=(empty)
+mallory  16:00:08  [A1][server-side] step 3 SENT to real server: EMPTY signature (works only because the server is weak)
+mallory  16:00:08  [A1] Both fake handshakes complete for M1. Two independent AES-256-GCM channels established -- M1 and the real server each believe they're talking directly to each other.
+mallory  16:00:08  [A1][PLAINTEXT] M1 -> Mallory -> server | op=register | full={'op': 'register', 'X_M': '7f24fa5b1b36790a851d654dbcf04bb105668a3cd6641368997449a32f0ca3797d443d6ca60a74eb09fb2b4f4de1d235803ba51e2e68642916e5641bcfea4223e3d33c4eced062057f61af042a5b0ef0ceb387ab8c8868b8ac3cc2ecfe0d4a39a2b048eca7e012c6835ba745c81c7d6236da649b279f1c806cfb1cd73c1819515e6aa1c0cdbdbce19a75e78f3505882bc8f7cd945c733f1dfe1a116ef3ced2a349c4954171e327e7cfef582e8660aa2751f159ab96bb0869973a9c8227838753083ba4874d664ed29ef44a0a999b87c5a294e1df499b5eb0c754f160fa67f4e9a89efde2d153b40769b23a20247a816e97801162a8e0b78dce70094551e9d4c6'}
+mallory  16:00:08  [A1][REPLAY] resending frame #1 verbatim (same nonce, same ciphertext) -- expect the receiver to close the connection on the repeated counter
+mallory  16:00:08  [A1][PLAINTEXT] server -> Mallory -> M1 | op=register-result | full={'op': 'register-result', 'ok': True}
+mallory  16:00:08  [A1] server -> Mallory -> M1: peer closed the connection
+mallory  16:00:08  [A1] M1 -> Mallory -> server: peer closed the connection
+mallory  16:00:08  === Connection from ('127.0.0.1', 57696) finished ===
