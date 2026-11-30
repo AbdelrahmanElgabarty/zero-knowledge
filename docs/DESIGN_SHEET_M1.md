@@ -36,3 +36,16 @@ Source: `docs/WIRE_PROTOCOL.md`. Two groups are used. The handshake is ECDH on P
 | request seq | member (strictly increasing) | member, server | each request | public |
 | request signature (ECDSA over ["request", GROUP, name, seq, op, body]) | member | member, server | each request | public |
 
+## 2. M1 message flow
+
+**Handshake (plain JSON frames)**
+1. member to server: `{cert, X}`.
+2. server to member: `{cert, Y, sig}`, where sig covers ["hs-server", GROUP, name, X, Y]. The member checks the certificate and the signature and refuses if either is bad.
+3. member to server: `{sig}`, where sig covers ["hs-member", GROUP, name, X, Y]. The server refuses (closes the connection) if it is wrong. Both sides derive K_ms and K_sm and erase x and y. From now on every frame is AES-256-GCM with a counter nonce.
+
+**Encrypted messages**
+4. **Registration:** member sends `register` with X_M, server replies `register-result` ok. The first X_M per name is kept.
+5. **Interactive login:** member sends `login-interactive` with R, server sends `login-challenge` with e, member sends `login-proof` with z, server checks g^z = R · X_M^e mod p and replies `login-result`.
+6. **Non-interactive login:** member sends `login-noninteractive-start`, server sends `login-nonce` with N, member sends `login-noninteractive-proof` with R and z, where e = H("login", name, X_M, R, N). The server runs the same check and N works only once.
+7. **Signed request:** member sends `request` with {op, seq, body, sig}. The server accepts only if the member logged in on this connection, the signature is valid and seq is greater than the last accepted seq, then replies `request-result`.
+
