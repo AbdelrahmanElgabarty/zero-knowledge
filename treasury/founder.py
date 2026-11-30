@@ -3,22 +3,26 @@
 Milestone 1: create the founder key pair and a certificate for the server
 and every member. The server and each member create their own P-256 key
 pair (python -m treasury.server --keygen / treasury.member --name Mi
---keygen); the founder reads only their public key and signs it.
+--keygen); the founder reads only their public key and signs it:
+
+    python -m treasury.founder --reset --n 4    fresh start, founder key pair
+    (each program runs --keygen in its own terminal)
+    python -m treasury.founder --n 4            certificates
+
 (Milestone 2, shares and vault, is added later.)
 """
 import argparse
 import json
 import os
 import shutil
-import subprocess
-import sys
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import certificates as certs
 from .config import (DEFAULT_CERT_EXPIRES, GROUP, MEMBER_NAMES, RUNTIME_DIR,
                      member_names, program_dir, validate_group)
-from .encoding import canonical_json, sha256, short
+from .encoding import canonical_json, sha256, short, short_sig
 from .logging_utils import get_logger
 
 
@@ -48,60 +52,81 @@ def reset_runtime(names: list[str], log) -> None:
         log.info("reset: deleted old %s", top_level_pub)
 
 
-def program_keygen_command(name: str) -> list[str]:
+def keygen_command(name: str) -> str:
     """The command with which the server or a member creates its OWN key pair."""
     if name == "server":
-        return [sys.executable, "-m", "treasury.server", "--keygen"]
-    return [sys.executable, "-m", "treasury.member", "--name", name, "--keygen"]
+        return "python -m treasury.server --keygen"
+    return f"python -m treasury.member --name {name} --keygen"
 
 
-def run_program_keygen(name: str, log) -> None:
-    """Start the program's own key generation as a separate process. The
-    private key is created inside that process and written only to its own
-    folder; the founder process never holds or reads it."""
-    command = program_keygen_command(name)
-    log.info("%s has no public key yet: starting its own key generation: %s",
-             name, " ".join(["python"] + command[1:]))
-    subprocess.run(command, check=True)
+def read_public_key(name: str) -> tuple[str | None, str]:
+    """(public key PEM, "") from runtime/<name>/public_key.pem, or (None, why)
+    when the file is missing or does not hold a P-256 public key in PEM."""
+    path = program_dir(name) / certs.PUBLIC_KEY_FILE
+    if not path.exists():
+        return None, f"{path} is missing: run {keygen_command(name)}"
+    try:
+        key = certs.load_public_key(path.read_bytes())
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        return None, f"{path} is not a PEM public key"
+    if not isinstance(key, ec.EllipticCurvePublicKey):
+        return None, f"{path} is not an elliptic-curve key ({type(key).__name__})"
+    if key.curve.name != "secp256r1":
+        return None, f"{path} is not a P-256 key (curve {key.curve.name})"
+    return certs.public_key_to_pem(key), ""
 
 
-def read_public_key(name: str) -> str:
-    """The P-256 public key PEM that the program wrote for the founder."""
-    pem = (program_dir(name) / certs.PUBLIC_KEY_FILE).read_text(encoding="ascii")
-    key = certs.load_public_key(pem)
-    if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
-        raise ValueError(f"public key of {name} is not a P-256 key")
-    return pem
-
-
-def issue_certificates(n: int, expires: str, log, keygen=run_program_keygen) -> None:
-    """Founder key pair, then a certificate for the server and M1..Mn.
-
-    The server and each member create their own key pair (keygen runs their
-    own --keygen command when their public key is missing); the founder only
-    reads the public key and signs the certificate."""
+def founder_key_pair(log, fresh: bool):
+    """The founder's own key pair: a new one at a fresh start (or when there
+    is none yet), otherwise the one already in runtime/founder."""
     founder_dir = program_dir("founder")
+    private_path = founder_dir / "founder_private.pem"
+    if not fresh and private_path.exists():
+        founder_key = certs.load_private_key(private_path.read_bytes())
+        pub_pem = certs.public_key_to_pem(founder_key.public_key())
+        log.info("founder key pair loaded, public key hash %s (from %s)",
+                 short(sha256(pub_pem.encode())), founder_dir)
+        return founder_key
     founder_dir.mkdir(parents=True, exist_ok=True)
-
     founder_key = certs.generate_private_key()
-    founder_pub_pem = certs.public_key_to_pem(founder_key.public_key())
-    _write(founder_dir / "founder_private.pem", certs.private_key_to_pem(founder_key))
-    _protect(founder_dir / "founder_private.pem")
-    _write(founder_dir / "founder.pub", founder_pub_pem)
-    _write(RUNTIME_DIR / "founder.pub", founder_pub_pem)   # top-level public copy
+    pub_pem = certs.public_key_to_pem(founder_key.public_key())
+    _write(private_path, certs.private_key_to_pem(founder_key))
+    _protect(private_path)
+    _write(founder_dir / "founder.pub", pub_pem)
+    _write(RUNTIME_DIR / "founder.pub", pub_pem)   # top-level public copy
     log.info("founder key pair created, public key hash %s "
              "(private key stays in %s; public key also at %s)",
-             short(sha256(founder_pub_pem.encode())), founder_dir,
-             RUNTIME_DIR / "founder.pub")
+             short(sha256(pub_pem.encode())), founder_dir, RUNTIME_DIR / "founder.pub")
+    return founder_key
 
-    for name in ["server"] + member_names(n):
-        folder = program_dir(name)
-        if not (folder / certs.PUBLIC_KEY_FILE).exists():
-            keygen(name, log)
-        public_pem = read_public_key(name)
+
+def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
+    """A certificate for the server and M1..Mn, from the public keys they made.
+
+    The server and each member create their own key pair with --keygen; the
+    founder reads only public_key.pem. Every key is checked first: if any is
+    missing or bad, each problem is logged and no certificate is written, so
+    the setup is never half done. True if every certificate was issued."""
+    names = ["server"] + member_names(n)
+    public_keys, problems = {}, []
+    for name in names:
+        public_pem, why = read_public_key(name)
+        if public_pem is None:
+            problems.append(name)
+            log.error("no certificate for %s: %s", name, why)
+            continue
+        public_keys[name] = public_pem
         log.info("received public key of %s: hash %s (from %s)", name,
-                 short(sha256(public_pem.encode())), folder / certs.PUBLIC_KEY_FILE)
-        cert = certs.create_certificate(founder_key, name, public_pem, expires)
+                 short(sha256(public_pem.encode())), program_dir(name) / certs.PUBLIC_KEY_FILE)
+    if problems:
+        log.error("setup NOT done, no certificate written: fix %s, then run "
+                  "python -m treasury.founder --n %d again", ", ".join(problems), n)
+        return False
+
+    founder_pub_pem = certs.public_key_to_pem(founder_key.public_key())
+    for name in names:
+        folder = program_dir(name)
+        cert = certs.create_certificate(founder_key, name, public_keys[name], expires)
 
         # Self-check before handing out: the certificate must verify.
         ok, reason = certs.check_certificate(cert.to_dict(), founder_key.public_key(), name)
@@ -113,9 +138,10 @@ def issue_certificates(n: int, expires: str, log, keygen=run_program_keygen) -> 
 
         log.info("issued certificate to %s: group %s, expires %s, public key hash %s, "
                  "signed bytes hash %s, sig %s, written to %s",
-                 name, GROUP, expires, short(sha256(public_pem.encode())),
+                 name, GROUP, expires, short(sha256(public_keys[name].encode())),
                  short(sha256(canonical_json(cert.unsigned_fields()))),
-                 short(bytes.fromhex(cert.sig)), folder)
+                 short_sig(cert.sig), folder)
+    return True
 
 
 def main():
@@ -125,7 +151,9 @@ def main():
     parser.add_argument("--expires", default=DEFAULT_CERT_EXPIRES,
                         help="certificate expiry date, YYYY-MM-DD")
     parser.add_argument("--reset", action="store_true",
-                        help="delete old keys/certificates first (fresh start)")
+                        help="fresh start: delete all old keys and files and create a new "
+                             "founder key pair, then stop. Next, every program runs --keygen; "
+                             "then a run without --reset issues the certificates")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -135,7 +163,16 @@ def main():
 
     if args.reset:
         reset_runtime(member_names(args.n), log)
-    issue_certificates(args.n, args.expires, log)
+        founder_key_pair(log, fresh=True)
+        log.info("fresh start done. Next, each program creates its own key pair in its "
+                 "own terminal: %s. Then run: python -m treasury.founder --n %d",
+                 "; ".join(keygen_command(name) for name in ["server"] + member_names(args.n)),
+                 args.n)
+        return
+
+    founder_key = founder_key_pair(log, fresh=False)
+    if not issue_certificates(founder_key, args.n, args.expires, log):
+        raise SystemExit(1)
     log.info("TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets")
 
 

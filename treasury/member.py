@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
     WEAKNESS_NAMES, program_dir, validate_group,
 )
-from .encoding import H, canonical_json, sha256
+from .encoding import H, canonical_json, sha256, short_sig
 from .framing import ProtocolError, recv_json, send_json
 from .logging_utils import get_logger
 from .login import (
@@ -220,9 +220,9 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
         accepted, reason = _certificate_check(certificate, identity.founder_public_key, "server")
         if not accepted:
             raise HandshakeError(f"server certificate REJECTED: {reason[:200]!r} "
-                                 f"sig={_wire_short(cert_sig)}")
+                                 f"sig={short_sig(cert_sig)}")
         log.info("handshake: server certificate OK (group %s) founder sig=%s",
-                 certificate["group"], short(cert_sig))
+                 certificate["group"], short_sig(cert_sig))
 
         try:
             Y = public_key_from_hex(Y_hex)
@@ -239,14 +239,14 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
                 raise HandshakeError(
                     f"server signature {'INVALID' if signature else 'MISSING'}: "
                     f"X={short(X_hex)} Y={short(Y_hex)}"
-                    + (f" sig={_wire_short(signature)}" if signature else ""))
+                    + (f" sig={short_sig(signature)}" if signature else ""))
             log.info("handshake: server signature OK: X=%s Y=%s sig=%s",
-                     short(X_hex), short(Y_hex), short(signature))
+                     short(X_hex), short(Y_hex), short_sig(signature))
             member_signature = _sign(identity.private_key,
                                      ["hs-member", GROUP, name, X_hex, Y_hex])
 
         send_json(sock, {"sig": member_signature})
-        log.info("handshake: sent our signature sig=%s", short(member_signature) or "(none)")
+        log.info("handshake: sent our signature sig=%s", short_sig(member_signature) or "(none)")
 
         member_to_server, server_to_member = derive_directional_keys(
             x.exchange(ec.ECDH(), Y), name, X_hex, Y_hex)
@@ -371,7 +371,7 @@ class MemberClient:
         seq = self.store.next_seq()
         request = sign_request(self.identity.private_key, GROUP, self.identity.name, seq, op, body)
         self.log.info("request %s seq %d %s %s: sending, sig=%s", self.identity.name, seq, op,
-                      json.dumps(body), short(request["sig"]))
+                      json.dumps(body), short_sig(request["sig"]))
         result = self._exchange({"op": "request", "request": request}, "request-result")
         ok = result.get("ok") is True
         self.log.info("request %s seq %d %s: %s by the server", self.identity.name, seq, op,

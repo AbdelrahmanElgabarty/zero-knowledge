@@ -9,12 +9,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from treasury import certificates as certs, founder, member, server
 from treasury.config import GROUP, program_dir
+from treasury.encoding import short_sig
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
+NAMES = ["server", "M1", "M2"]
 
 
 class Log:
@@ -25,6 +29,9 @@ class Log:
         self.lines.append(message % args if args else message)
 
     warning = error = info
+
+    def text(self):
+        return "\n".join(self.lines)
 
 
 class InTempRuntime(unittest.TestCase):
@@ -49,10 +56,9 @@ class OwnKeyPairTests(InTempRuntime):
                 key = certs.load_private_key(private_pem)
                 self.assertEqual(key.curve.name, "secp256r1")
                 self.assertEqual(certs.public_key_to_pem(key.public_key()), public_pem)
-                text = "\n".join(log.lines)
-                self.assertIn("created own P-256 key pair, public key hash", text)
-                self.assertNotIn("PRIVATE", text)
-                self.assertNotIn(private_pem.decode().splitlines()[1][:20], text)
+                self.assertIn("created own P-256 key pair, public key hash", log.text())
+                self.assertNotIn("PRIVATE", log.text())
+                self.assertNotIn(private_pem.decode().splitlines()[1][:20], log.text())
 
     def test_a_new_key_pair_removes_the_certificate_of_the_old_key(self):
         folder = program_dir("M1")
@@ -63,13 +69,13 @@ class OwnKeyPairTests(InTempRuntime):
 
 
 class FounderIssueTests(InTempRuntime):
-    def program_keygen(self, name, log):
-        """Stand-in for the program's own --keygen process."""
-        self.keygen_calls.append(name)
-        certs.create_own_key_pair(program_dir(name))
+    def keygen_all(self):
+        for name in NAMES:
+            certs.create_own_key_pair(program_dir(name))
 
     def test_founder_certifies_the_supplied_public_key_and_never_reads_a_private_key(self):
-        self.keygen_calls = []
+        self.keygen_all()
+        founder_key = founder.founder_key_pair(Log(), fresh=True)
         reads = []
         real_read_text, real_read_bytes = pathlib.Path.read_text, pathlib.Path.read_bytes
 
@@ -85,17 +91,13 @@ class FounderIssueTests(InTempRuntime):
         with mock.patch.object(pathlib.Path, "read_text", read_text), \
                 mock.patch.object(pathlib.Path, "read_bytes", read_bytes), \
                 mock.patch.object(certs, "load_private_key", side_effect=AssertionError), \
-                mock.patch.object(certs, "generate_private_key",
-                                  wraps=certs.generate_private_key) as generated:
-            founder.issue_certificates(2, "2099-12-31", log, keygen=self.program_keygen)
-        # The founder generated exactly one key, its own; the others were made
-        # inside each program's own key generation.
-        self.assertEqual(generated.call_count, 1 + len(self.keygen_calls))
-        self.assertEqual(self.keygen_calls, ["server", "M1", "M2"])
+                mock.patch.object(certs, "generate_private_key", side_effect=AssertionError), \
+                mock.patch("subprocess.run", side_effect=AssertionError):
+            self.assertTrue(founder.issue_certificates(founder_key, 2, "2099-12-31", log))
         self.assertNotIn(certs.PRIVATE_KEY_FILE, reads)
 
         founder_pub = certs.load_public_key((program_dir("founder") / "founder.pub").read_text())
-        for name in ("server", "M1", "M2"):
+        for name in NAMES:
             folder = program_dir(name)
             cert = json.loads((folder / "cert.json").read_text())
             own_key = certs.load_private_key((folder / certs.PRIVATE_KEY_FILE).read_bytes())
@@ -104,51 +106,124 @@ class FounderIssueTests(InTempRuntime):
             self.assertEqual(cert["expires"], "2099-12-31")
             self.assertTrue(certs.verify_certificate(cert, founder_pub, name))
             self.assertTrue((folder / "founder.pub").exists())
-        # Only the founder's own private key is in the founder folder.
+            self.assertIn(f"sig {short_sig(cert['sig'])}, written to", log.text())
         self.assertEqual(sorted(p.name for p in program_dir("founder").iterdir()),
                          ["founder.pub", "founder_private.pem"])
+        self.assertIn("received public key of M1: hash ", log.text())
+        self.assertRegex(log.text(), r"issued certificate to M1: group .*public key hash "
+                                     r"[0-9a-f]{8}, signed bytes hash [0-9a-f]{8}, sig [0-9a-f]+")
+        self.assertNotIn("PRIVATE KEY", log.text())
 
-        text = "\n".join(log.lines)
-        self.assertIn("received public key of M1: hash ", text)
-        self.assertRegex(text, r"issued certificate to M1: group .*public key hash [0-9a-f]{8}, "
-                               r"signed bytes hash [0-9a-f]{8}, sig [0-9a-f]{8}")
-        self.assertNotIn("PRIVATE KEY", text)
+    def test_missing_public_key_names_the_command_and_writes_no_certificate(self):
+        certs.create_own_key_pair(program_dir("server"))
+        certs.create_own_key_pair(program_dir("M1"))  # M2 has not run --keygen
+        log = Log()
+        with mock.patch("subprocess.run", side_effect=AssertionError):
+            ok = founder.issue_certificates(founder.founder_key_pair(Log(), True), 2,
+                                            "2099-12-31", log)
+        self.assertFalse(ok)
+        self.assertIn("no certificate for M2: ", log.text())
+        self.assertIn("is missing: run python -m treasury.member --name M2 --keygen", log.text())
+        for name in NAMES:
+            self.assertFalse((program_dir(name) / "cert.json").exists(), name)
 
-    def test_an_existing_public_key_is_signed_without_new_key_generation(self):
-        self.keygen_calls = []
-        public_pem = certs.create_own_key_pair(program_dir("server"))
-        founder.issue_certificates(0, "2099-12-31", Log(), keygen=self.program_keygen)
-        self.assertEqual(self.keygen_calls, [])
-        cert = json.loads((program_dir("server") / "cert.json").read_text())
-        self.assertEqual(cert["public_key"], public_pem)
+    def test_bad_public_key_files_are_refused_with_one_line_and_no_certificate(self):
+        p384 = certs.public_key_to_pem(ec.generate_private_key(ec.SECP384R1()).public_key())
+        rsa_pem = certs.public_key_to_pem(
+            rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key())
+        cases = {
+            "empty": (b"", "is not a PEM public key"),
+            "garbage": (b"\xff\x00 not a key \n", "is not a PEM public key"),
+            "P-384": (p384.encode(), "is not a P-256 key (curve secp384r1)"),
+            "RSA": (rsa_pem.encode(), "is not an elliptic-curve key"),
+        }
+        for label, (content, why) in cases.items():
+            with self.subTest(label):
+                self.keygen_all()
+                (program_dir("M1") / certs.PUBLIC_KEY_FILE).write_bytes(content)
+                log = Log()
+                ok = founder.issue_certificates(founder.founder_key_pair(Log(), True), 2,
+                                                "2099-12-31", log)
+                self.assertFalse(ok)
+                bad_lines = [line for line in log.lines if line.startswith("no certificate for")]
+                self.assertEqual(len(bad_lines), 1)
+                self.assertIn("no certificate for M1: ", bad_lines[0])
+                self.assertIn(why, bad_lines[0])
+                for name in NAMES:
+                    self.assertFalse((program_dir(name) / "cert.json").exists(), name)
 
-    def test_a_public_key_that_is_not_p256_is_refused(self):
-        folder = program_dir("server")
-        folder.mkdir(parents=True)
-        other = ec.generate_private_key(ec.SECP384R1()).public_key()
-        (folder / certs.PUBLIC_KEY_FILE).write_text(certs.public_key_to_pem(other))
-        with self.assertRaises(ValueError):
-            founder.issue_certificates(0, "2099-12-31", Log(), keygen=self.program_keygen)
-        self.assertFalse((folder / "cert.json").exists())
+    def test_founder_reuses_its_key_pair_unless_fresh(self):
+        first = founder.founder_key_pair(Log(), fresh=True)
+        again = founder.founder_key_pair(Log(), fresh=False)
+        self.assertEqual(certs.public_key_to_pem(first.public_key()),
+                         certs.public_key_to_pem(again.public_key()))
+        new = founder.founder_key_pair(Log(), fresh=True)
+        self.assertNotEqual(certs.public_key_to_pem(first.public_key()),
+                            certs.public_key_to_pem(new.public_key()))
 
 
-class FounderRunsProgramKeygenTests(InTempRuntime):
-    def test_setup_runs_each_programs_own_keygen_in_a_separate_process(self):
+class FounderCommandLineTests(InTempRuntime):
+    """The README order, as separate processes: reset, keygen, certificates."""
+
+    def run_program(self, *args):
         env = dict(os.environ, PYTHONPATH=str(REPO))
-        result = subprocess.run([sys.executable, "-m", "treasury.founder", "--reset", "--t", "1", "--n", "1"],
-                                env=env, capture_output=True, text=True, timeout=120)
+        return subprocess.run([sys.executable, "-m", *args], env=env, capture_output=True,
+                              text=True, timeout=120)
+
+    def test_reset_then_keygen_then_founder_issues(self):
+        result = self.run_program("treasury.founder", "--reset", "--t", "1", "--n", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        founder_log = pathlib.Path("runtime/logs/founder.log").read_text()
-        self.assertIn("server has no public key yet: starting its own key generation", founder_log)
-        self.assertIn("issued certificate to M1", founder_log)
-        self.assertIn("created own P-256 key pair",
-                      pathlib.Path("runtime/logs/server.log").read_text())
-        self.assertIn("created own P-256 key pair",
-                      pathlib.Path("runtime/logs/M1.log").read_text())
+        self.assertIn("fresh start done", result.stderr)
+        self.assertIn("python -m treasury.member --name M1 --keygen", result.stderr)
+        self.assertFalse((program_dir("server") / certs.PRIVATE_KEY_FILE).exists())
+
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        self.assertEqual(result.returncode, 1)  # nobody has a key yet
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("no certificate for server", result.stderr)
+
+        self.assertEqual(self.run_program("treasury.server", "--keygen").returncode, 0)
+        self.assertEqual(self.run_program("treasury.member", "--name", "M1", "--keygen").returncode, 0)
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("founder key pair loaded", result.stderr)
+        self.assertIn("issued certificate to M1", result.stderr)
+        founder_pub = certs.load_public_key((program_dir("founder") / "founder.pub").read_text())
         for name in ("server", "M1"):
-            self.assertTrue((program_dir(name) / certs.PRIVATE_KEY_FILE).exists())
+            cert = json.loads((program_dir(name) / "cert.json").read_text())
+            self.assertTrue(certs.verify_certificate(cert, founder_pub, name))
         for log_file in pathlib.Path("runtime/logs").iterdir():
             self.assertNotIn("PRIVATE KEY", log_file.read_text())
+
+    def test_bad_public_key_exits_non_zero_without_a_traceback(self):
+        self.run_program("treasury.founder", "--reset", "--t", "1", "--n", "1")
+        self.run_program("treasury.server", "--keygen")
+        program_dir("M1").mkdir(parents=True)
+        (program_dir("M1") / certs.PUBLIC_KEY_FILE).write_text("garbage")
+        result = self.run_program("treasury.founder", "--t", "1", "--n", "1")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("no certificate for M1:", result.stderr)
+        self.assertFalse((program_dir("server") / "cert.json").exists())
+
+
+class ShortSigTests(unittest.TestCase):
+    def test_shows_r_not_the_der_header(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        first = key.sign(b"one", ec.ECDSA(hashes.SHA256())).hex()
+        second = key.sign(b"two", ec.ECDSA(hashes.SHA256())).hex()
+        for sig in (first, second):
+            r, _ = decode_dss_signature(bytes.fromhex(sig))
+            self.assertEqual(short_sig(sig), format(r, "x")[:8])
+            self.assertNotEqual(short_sig(sig), sig[:8])  # not the DER header 3045...
+        self.assertNotEqual(short_sig(first), short_sig(second))
+        self.assertEqual(short_sig(bytes.fromhex(first)), short_sig(first))
+
+    def test_fallbacks(self):
+        self.assertEqual(short_sig(""), "")
+        self.assertEqual(short_sig("abcdef0123456789"), "abcdef01")  # not DER: raw prefix
+        self.assertEqual(short_sig("zz\nfake"), repr("zz\nfake"[:8]))  # not hex: repr
+        self.assertEqual(short_sig(None), "NoneType")
 
 
 if __name__ == "__main__":

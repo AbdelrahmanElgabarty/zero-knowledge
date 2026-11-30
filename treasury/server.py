@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS, WEAKNESS_NAMES, G, P, Q,
     program_dir, validate_group,
 )
-from .encoding import H, canonical_json, is_valid_element, sha256, short
+from .encoding import H, canonical_json, is_valid_element, sha256, short, short_sig
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
@@ -243,8 +243,8 @@ class Server:
         cert_sig = certificate.get("sig")
         accepted, reason = check_certificate(certificate, self.identity.founder_public_key, name)
         if not accepted:
-            raise HandshakeError(f"{name}: {reason[:200]!r} sig={wire_short(cert_sig)}")
-        self.log.info("%s: certificate OK (group %s) founder sig=%s", name, GROUP, short(cert_sig))
+            raise HandshakeError(f"{name}: {reason[:200]!r} sig={short_sig(cert_sig)}")
+        self.log.info("%s: certificate OK (group %s) founder sig=%s", name, GROUP, short_sig(cert_sig))
 
         X_hex = hello["X"]
         try:
@@ -263,7 +263,7 @@ class Server:
                     ec.ECDSA(hashes.SHA256())).hex()
             send_json(conn, {"cert": self.identity.certificate, "Y": Y_hex, "sig": server_sig})
             self.log.info("%s: sent server certificate, Y=%s sig=%s",
-                          name, short(Y_hex), short(server_sig) or "(none)")
+                          name, short(Y_hex), short_sig(server_sig) or "(none)")
 
             reply = recv_json(conn)
             if not isinstance(reply, dict):
@@ -274,10 +274,10 @@ class Server:
                                  name, short(X_hex), short(Y_hex))
             elif not signature_ok(member_key, ["hs-member", GROUP, name, X_hex, Y_hex], reply.get("sig")):
                 raise HandshakeError(f"{name}: member signature INVALID: X={short(X_hex)} "
-                                     f"Y={short(Y_hex)} sig={wire_short(reply.get('sig'))}")
+                                     f"Y={short(Y_hex)} sig={short_sig(reply.get('sig'))}")
             else:
                 self.log.info("%s: member signature OK: X=%s Y=%s sig=%s", name,
-                              short(X_hex), short(Y_hex), short(reply["sig"]))
+                              short(X_hex), short(Y_hex), short_sig(reply["sig"]))
 
             shared = y.exchange(ec.ECDH(), public_key_from_hex(X_hex))
             member_to_server, server_to_member = derive_directional_keys(shared, name, X_hex, Y_hex)
@@ -402,7 +402,7 @@ class Server:
 
     def on_request(self, session: Session, message: dict) -> dict:
         request = message.get("request")
-        sig = wire_short(request.get("sig")) if isinstance(request, dict) else "(none)"
+        sig = short_sig(request.get("sig")) if isinstance(request, dict) else "(none)"
         if not session.logged_in:
             self.log.warning("%s: request REJECTED: not logged in, sig=%s", session.name, sig)
             return {"op": "request-result", "ok": False}
