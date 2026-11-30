@@ -423,7 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--founder-pub", type=Path, help="default: runtime/<name>/founder.pub")
     parser.add_argument("--keygen", action="store_true",
                         help="create this member's own P-256 key pair in runtime/<name>/ and exit "
-                             "(founder.py runs this at setup when the public key is missing)")
+                             "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
     return parser
 
 

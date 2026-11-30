@@ -60,14 +60,19 @@ Commands for running each program, Milestone 1, and attack A1 are in the **Miles
 
 Each program runs in its own terminal, with the virtual environment activated. Run the steps in this order.
 
-**Step 1: fresh start.** Deletes all old keys and files and creates the founder's key pair. It issues no certificates yet: it prints the `--keygen` command for each program.
+**Step 1: fresh start.** Delete the old keys and files: the whole `runtime/` folder. Run one of these in the project folder.
 
-```bash
-# Terminal 1 (founder)
-python -m treasury.founder --reset --n 4
+```powershell
+# PowerShell
+Remove-Item -Recurse -Force runtime -ErrorAction SilentlyContinue
 ```
 
-**Step 2: each program creates its own P-256 key pair.** Every command writes `private_key.pem` (never leaves that folder) and `public_key.pem` into `runtime/<name>/`, then exits.
+```bash
+# Git Bash / macOS
+rm -rf runtime
+```
+
+**Step 2: each program creates its own P-256 key pair**, each in its own terminal. Every command writes `private_key.pem` (never leaves that folder) and `public_key.pem` into `runtime/<name>/`, then exits.
 
 ```bash
 # Terminal 2 (server)
@@ -86,7 +91,7 @@ python -m treasury.member --name M3 --keygen
 python -m treasury.member --name M4 --keygen
 ```
 
-**Step 3: the founder issues the certificates.** It reads only each `public_key.pem` and writes `cert.json` and `founder.pub` into each program's folder. If a public key is missing or is not a P-256 PEM key, it logs one line per problem (with the `--keygen` command to run), writes no certificate at all, and exits with code 1. Fix the problem and run step 3 again.
+**Step 3: the founder sets everything up once.** One run creates the founder's own P-256 key pair, reads each program's `public_key.pem`, and writes `cert.json` and `founder.pub` into each program's folder. If a public key is missing or is not a P-256 PEM key, it logs one line per program (with that program's `--keygen` command), writes no certificate at all, and exits with code 1; run the `--keygen` command, then step 3 again. Running step 3 again on an existing setup keeps the founder key pair and every program's keys, and issues new certificates.
 
 ```bash
 # Terminal 1 (founder)
@@ -106,7 +111,7 @@ python -m treasury.member --name M1 --register --login interactive --spend 50 --
 python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
 ```
 
-Steps 1 to 3 are the **setup** used by every sequence below. Step 4 brings up the server and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request. This covers the M1 "Show live" checklist (both login modes, signed requests in the ledger). Use `--login both` to run both login modes for one member.
+Steps 1 to 3 are the **setup** used by every sequence below (the `--n 4` setup covers the server and M1 to M4). Step 4 brings up the server and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request. This covers the M1 "Show live" checklist (both login modes, signed requests in the ledger). Use `--login both` to run both login modes for one member.
 
 ### A1 — MITM on the unsigned handshake
 
@@ -134,11 +139,7 @@ python -m treasury.member --name M1 --port 6000 --register --login interactive -
 
 ### Making the captures
 
-Wireshark: loopback interface (on Windows, "Adapter for loopback traffic capture"; on macOS, `lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below; clear `runtime/` first so the logs hold only that one run.
-
-```bash
-rm -rf runtime
-```
+Wireshark: loopback interface (on Windows, "Adapter for loopback traffic capture"; on macOS, `lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below. Step 1 of the setup deletes `runtime/`, so the logs hold only that one run.
 
 Each sequence below starts with the setup (steps 1 to 3 of **Start the programs**). The committed captures were made before the programs created their own key pairs (the founder made them), so their `founder.log` files show the older setup lines.
 
@@ -156,7 +157,7 @@ python -m treasury.server
 python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
 ```
 
-**3_A1_mitm**: the A1 weak-mode sequence above. `founder.log` in this folder holds a first setup at 15:57:20, then `--reset` at 15:57:34; the capture is the second run.
+**3_A1_mitm**: the A1 weak-mode sequence above. `founder.log` in this folder holds a first setup at 15:57:20, then a second setup at 15:57:34 (made with the earlier `--reset` option); the capture is the second run.
 
 **6_replayed_frame**, after the setup:
 

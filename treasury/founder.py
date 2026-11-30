@@ -1,27 +1,26 @@
 """Founder setup entry point.
 
-Milestone 1: create the founder key pair and a certificate for the server
-and every member. The server and each member create their own P-256 key
-pair (python -m treasury.server --keygen / treasury.member --name Mi
---keygen); the founder reads only their public key and signs it:
+Milestone 1: the founder sets everything up once. Fresh start: delete the
+runtime/ folder. Then the server and each member create their own P-256 key
+pair, each in its own terminal (python -m treasury.server --keygen /
+python -m treasury.member --name Mi --keygen). Then ONE founder run creates
+the founder's own key pair and issues every certificate from the public keys
+the programs made:
 
-    python -m treasury.founder --reset --n 4    fresh start, founder key pair
-    (each program runs --keygen in its own terminal)
-    python -m treasury.founder --n 4            certificates
+    python -m treasury.founder --n 4
 
 (Milestone 2, shares and vault, is added later.)
 """
 import argparse
 import json
 import os
-import shutil
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import certificates as certs
-from .config import (DEFAULT_CERT_EXPIRES, GROUP, MEMBER_NAMES, RUNTIME_DIR,
-                     member_names, program_dir, validate_group)
+from .config import (DEFAULT_CERT_EXPIRES, GROUP, RUNTIME_DIR, member_names,
+                     program_dir, validate_group)
 from .encoding import canonical_json, sha256, short, short_sig
 from .logging_utils import get_logger
 
@@ -37,19 +36,6 @@ def _protect(path) -> None:
         os.chmod(path, 0o600)  # no effect on Windows, harmless there
     except OSError:
         pass
-
-
-def reset_runtime(names: list[str], log) -> None:
-    """Fresh start: delete every file and folder this program creates."""
-    for name in sorted(set(names) | set(MEMBER_NAMES) | {"founder", "server"}):
-        folder = program_dir(name)
-        if folder.exists():
-            shutil.rmtree(folder)
-            log.info("reset: deleted old folder %s", folder)
-    top_level_pub = RUNTIME_DIR / "founder.pub"
-    if top_level_pub.exists():
-        top_level_pub.unlink()
-        log.info("reset: deleted old %s", top_level_pub)
 
 
 def keygen_command(name: str) -> str:
@@ -76,12 +62,12 @@ def read_public_key(name: str) -> tuple[str | None, str]:
     return certs.public_key_to_pem(key), ""
 
 
-def founder_key_pair(log, fresh: bool):
-    """The founder's own key pair: a new one at a fresh start (or when there
-    is none yet), otherwise the one already in runtime/founder."""
+def founder_key_pair(log):
+    """The founder's own key pair: the one already in runtime/founder if there
+    is one, otherwise a new one (the first run after a fresh start)."""
     founder_dir = program_dir("founder")
     private_path = founder_dir / "founder_private.pem"
-    if not fresh and private_path.exists():
+    if private_path.exists():
         founder_key = certs.load_private_key(private_path.read_bytes())
         pub_pem = certs.public_key_to_pem(founder_key.public_key())
         log.info("founder key pair loaded, public key hash %s (from %s)",
@@ -120,7 +106,8 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
                  short(sha256(public_pem.encode())), program_dir(name) / certs.PUBLIC_KEY_FILE)
     if problems:
         log.error("setup NOT done, no certificate written: fix %s, then run "
-                  "python -m treasury.founder --n %d again", ", ".join(problems), n)
+                  "python -m treasury.founder --n %d again (the founder key pair "
+                  "is kept)", ", ".join(problems), n)
         return False
 
     founder_pub_pem = certs.public_key_to_pem(founder_key.public_key())
@@ -150,10 +137,6 @@ def main():
     parser.add_argument("--n", type=int, default=5)
     parser.add_argument("--expires", default=DEFAULT_CERT_EXPIRES,
                         help="certificate expiry date, YYYY-MM-DD")
-    parser.add_argument("--reset", action="store_true",
-                        help="fresh start: delete all old keys and files and create a new "
-                             "founder key pair, then stop. Next, every program runs --keygen; "
-                             "then a run without --reset issues the certificates")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -161,16 +144,7 @@ def main():
         parser.error("require 1 <= t <= n")
     log.info("setup requested for GROUP %s, threshold t=%d, n=%d", GROUP, args.t, args.n)
 
-    if args.reset:
-        reset_runtime(member_names(args.n), log)
-        founder_key_pair(log, fresh=True)
-        log.info("fresh start done. Next, each program creates its own key pair in its "
-                 "own terminal: %s. Then run: python -m treasury.founder --n %d",
-                 "; ".join(keygen_command(name) for name in ["server"] + member_names(args.n)),
-                 args.n)
-        return
-
-    founder_key = founder_key_pair(log, fresh=False)
+    founder_key = founder_key_pair(log)
     if not issue_certificates(founder_key, args.n, args.expires, log):
         raise SystemExit(1)
     log.info("TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets")

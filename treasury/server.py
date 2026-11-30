@@ -435,7 +435,7 @@ def main() -> None:
                         help="default: <key-dir>/founder.pub")
     parser.add_argument("--keygen", action="store_true",
                         help="create this server's own P-256 key pair in <key-dir> and exit "
-                             "(founder.py runs this at setup when the public key is missing)")
+                             "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
     args = parser.parse_args()
     validate_group()
     log = get_logger("server")
