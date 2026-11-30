@@ -17,9 +17,11 @@ See `PLAN.md` for the full sprint schedule, role split, and module descriptions,
 
 - **`main`** — the submission branch. Protected. **Only the repo owner can merge into `main`**, and only once, near the deadline, after `develop` is fully tested and the deliverables checklist is complete.
 - **`develop`** — the actual working branch. Everyone branches off this, and PRs merge back into this, for the entire project.
-- **Feature branches**, one per person per milestone, named: 
-feature/<component>-<milestone>
-where `<component>` is the file/role you own (`server`, `member`, `founder`, `mallory`) — e.g. `feature/server-m1`, `feature/member-m2`, `feature/mallory-m3-attack`. Since each component maps to exactly one person for the whole project, the name identifies both the owner and the piece at a glance. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
+- **Feature branches**, one per person per milestone, named:
+  ```
+  feature/<component>-<milestone>
+  ```
+  where `<component>` is the file/role you own (`server`, `member`, `founder`, `mallory`) — e.g. `feature/server-m1`, `feature/member-m2`, `feature/mallory-m3-attack`. Since each component maps to exactly one person for the whole project, the name identifies both the owner and the piece at a glance. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
 
 ## Workflow
 
@@ -65,10 +67,10 @@ python -m treasury.founder --reset --n 4
 # Terminal 2 — leave running
 python -m treasury.server
 
-# Terminal 3 — leave running
+# Terminal 3 — exits after its one request
 python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
 
-# Terminal 4 — leave running
+# Terminal 4 — exits after its one request
 python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
 ```
 
@@ -102,7 +104,7 @@ python -m treasury.member --name M1 --port 6000 --register --login interactive -
 
 ### Making the captures
 
-Wireshark: loopback interface (`lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below; clear `runtime/` first so the logs hold only that one run.
+Wireshark: loopback interface (on Windows, "Adapter for loopback traffic capture"; on macOS, `lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below; clear `runtime/` first so the logs hold only that one run.
 
 ```bash
 rm -rf runtime
@@ -124,7 +126,7 @@ python -m treasury.server
 python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
 ```
 
-**3_A1_mitm**: the A1 weak-mode sequence above.
+**3_A1_mitm**: the A1 weak-mode sequence above. `founder.log` in this folder holds a first setup at 15:57:20, then `--reset` at 15:57:34; the capture is the second run.
 
 **6_replayed_frame**:
 
