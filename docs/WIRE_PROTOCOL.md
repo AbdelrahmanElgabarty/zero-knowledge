@@ -94,9 +94,18 @@ on another connection, gets `ok: false`.
 ### Signed request
 
 ```
-member -> {"op": "request", "request": {"op", "seq", "body", "sig"}}
+member -> {"op": "<request op, e.g. spend>", "seq": <int>, "body": {...}, "sig": "<hex>"}
 server -> {"op": "request-result", "ok": true|false}
 ```
+
+There is no envelope: the encrypted message is the request itself, e.g.
+`{"op": "spend", "seq": 1, "body": {"amount": 50, "reason": "pizza"}, "sig": "<hex>"}`.
+The server treats any `op` that is not a control op (`register`, `login-interactive`,
+`login-proof`, `login-noninteractive-start`, `login-noninteractive-proof`) as a request.
+Those five names are reserved: a message with one of them is that control message and
+is never a request (`treasury/requests.py` `CONTROL_OPS`; `send_request` refuses them).
+A request with an unknown `op` is not an error frame: it gets the same checks and
+`ok: false` if it fails them (for example when the member has not logged in).
 
 The request has exactly these four fields. `sig` is the member's signature over
 `["request", GROUP, name, seq, op, body]`. `GROUP` and `name` are signed but not
@@ -109,7 +118,7 @@ are appended to the ledger.
 
 ### Closing
 
-Any frame the server cannot read (bad JSON, unknown `op`, bad counter, bad tag)
+Any frame the server cannot read (bad JSON, no string `op`, bad counter, bad tag)
 closes the connection without a reply. A member that is not accepted (login or
 request) gets `ok: false` and the connection stays open.
 

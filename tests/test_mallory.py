@@ -43,9 +43,8 @@ class TestRelayForwardsUnchangedByDefault(unittest.TestCase):
     the whole MITM depends on."""
 
     def test_forwards_plaintext_request_unchanged(self):
-        message = {"op": "request", "request": {"op": "spend", "seq": 1,
-                                                  "body": {"amount": 50, "reason": "pizza"},
-                                                  "sig": "deadbeef"}}
+        message = {"op": "spend", "seq": 1,
+                   "body": {"amount": 50, "reason": "pizza"}, "sig": "deadbeef"}
         raw = json.dumps(message).encode("utf-8")
 
         src_channel = FakeChannel()
@@ -71,9 +70,8 @@ class TestTamperWithoutResigning(unittest.TestCase):
 
     def test_tampers_body_field_but_leaves_signature_untouched(self):
         original_sig = "deadbeef"
-        message = {"op": "request", "request": {"op": "spend", "seq": 1,
-                                                  "body": {"amount": 50, "reason": "pizza"},
-                                                  "sig": original_sig}}
+        message = {"op": "spend", "seq": 1,
+                   "body": {"amount": 50, "reason": "pizza"}, "sig": original_sig}
         raw = json.dumps(message).encode("utf-8")
 
         src_channel = FakeChannel()
@@ -87,10 +85,10 @@ class TestTamperWithoutResigning(unittest.TestCase):
                            tamper_field="amount", tamper_value=5000)
 
         forwarded = json.loads(dst_channel.encrypted_calls[0].decode("utf-8"))
-        self.assertEqual(forwarded["request"]["body"]["amount"], 5000)
+        self.assertEqual(forwarded["body"]["amount"], 5000)
         # The signature must be byte-for-byte the original -- Mallory has
         # no way to produce a new one, and that's the whole point.
-        self.assertEqual(forwarded["request"]["sig"], original_sig)
+        self.assertEqual(forwarded["sig"], original_sig)
 
     def test_does_not_tamper_non_request_messages(self):
         message = {"op": "login-result", "ok": True}
@@ -108,6 +106,16 @@ class TestTamperWithoutResigning(unittest.TestCase):
 
         forwarded = json.loads(dst_channel.encrypted_calls[0].decode("utf-8"))
         self.assertEqual(forwarded, message)
+
+
+class TestRequestFrameDetection(unittest.TestCase):
+    def test_request_frame_is_the_four_fields_with_a_non_control_op(self):
+        frame = {"op": "spend", "seq": 1, "body": {}, "sig": "ab"}
+        self.assertTrue(mallory.is_request_frame(frame))
+        self.assertFalse(mallory.is_request_frame({**frame, "op": "register"}))
+        self.assertFalse(mallory.is_request_frame({"op": "spend", "seq": 1, "body": {}}))
+        self.assertFalse(mallory.is_request_frame({"op": "login-result", "ok": True}))
+        self.assertFalse(mallory.is_request_frame(None))
 
 
 class TestRelayStopsOnChannelError(unittest.TestCase):

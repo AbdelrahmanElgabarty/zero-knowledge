@@ -71,6 +71,7 @@ import threading
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from .requests import CONTROL_OPS, REQUEST_FIELDS
 from .config import (GROUP, HOST, SERVER_PORT, MALLORY_PORT, SOCKET_TIMEOUT_SECONDS,
                      validate_group, WEAKNESS_NAMES)
 from .encoding import short, short_sig
@@ -319,6 +320,13 @@ def handle_one_connection(member_conn: socket.socket, member_addr, server_host: 
     LOG.info("=== Connection from %s finished ===", member_addr)
 
 
+def is_request_frame(obj) -> bool:
+    """A request frame is the request itself: exactly {"op", "seq", "body", "sig"}
+    with an op that is not a control op."""
+    return (isinstance(obj, dict) and set(obj) == REQUEST_FIELDS
+            and isinstance(obj["op"], str) and obj["op"] not in CONTROL_OPS)
+
+
 def _coerce_like(original, raw_cli_value: str):
     """Best-effort: make --tamper-value (always a str from argparse) match
     the ORIGINAL field's type, so the tamper demo changes only the value,
@@ -390,13 +398,12 @@ def relay(src_sock, src_channel: SecureChannel, dst_sock, dst_channel: SecureCha
                   direction_label, obj.get("op") if isinstance(obj, dict) else "?", obj)
 
         out_bytes = plaintext_bytes
-        if tamper_field and isinstance(obj, dict) and obj.get("op") == "request":
+        if tamper_field and is_request_frame(obj):
             # Demonstrates "Mallory cannot alter the signed request": we
             # mutate the body but keep the ORIGINAL signature. The sig was
             # computed over the untampered transcript, so the server's
             # signature check (section 2, "Signed request") must reject it.
-            inner = obj.get("request", {})
-            body = inner.get("body", {})
+            body = obj["body"] if isinstance(obj["body"], dict) else {}
             if tamper_field in body:
                 old_value = body[tamper_field]
                 # --tamper-value always arrives as a string from argparse;

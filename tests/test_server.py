@@ -90,7 +90,7 @@ class Peer:
         key = key or self.identity.private_key
         sig = key.sign(canonical_json(request_transcript(GROUP, name, seq, "spend", body)),
                        ec.ECDSA(hashes.SHA256())).hex()
-        return {"op": "request", "request": {"seq": seq, "op": "spend", "body": body, "sig": sig}}
+        return {"op": "spend", "seq": seq, "body": body, "sig": sig}
 
 
 class ServerTestCase(unittest.TestCase):
@@ -315,7 +315,7 @@ class ChannelTests(ServerTestCase):
         self.assertIn("unexpected counter", self.log_text())
 
     def test_malformed_messages_close_only_that_connection(self):
-        for message in (b"not json", b"[]", b'{"op":5}', b'{"op":"nope"}', b"[" * 50000):
+        for message in (b"not json", b"[]", b'{"op":5}', b"[" * 50000):
             peer = self.connect(self.identity())
             framing.send_bytes(peer.sock, peer.channel.encrypt(message))
             self.assertTrue(peer.closed_by_server(), message[:10])
@@ -435,16 +435,16 @@ class RequestTests(ServerTestCase):
     def test_request_line_shows_the_signature_and_body(self):
         message = self.peer.request(1)
         self.assertTrue(self.ok(message))
-        sig = short_sig(message["request"]["sig"])
+        sig = short_sig(message["sig"])
         self.assertIn(f"M1: request seq=1 op='spend' body={{'amount': 10}} sig={sig} -> "
                       "signature OK, ACCEPTED, added to ledger", self.log_text())
         bad = self.peer.request(2, key=certificates.generate_private_key())
         self.assertFalse(self.ok(bad))
-        self.assertIn(f"sig={short_sig(bad['request']['sig'])} -> REJECTED", self.log_text())
+        self.assertIn(f"sig={short_sig(bad['sig'])} -> REJECTED", self.log_text())
 
     def test_sig_with_newline_cannot_fake_a_log_line(self):
         message = self.peer.request(1)
-        message["request"]["sig"] = "ab\nM2: request seq=9 -> ACCEPTED"
+        message["sig"] = "ab\nM2: request seq=9 -> ACCEPTED"
         self.assertFalse(self.ok(message))
         request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
         self.assertEqual(len(request_lines), 1)
@@ -456,21 +456,21 @@ class RequestTests(ServerTestCase):
 
     def test_op_with_newline_cannot_fake_a_log_line(self):
         message = self.peer.request(1)
-        message["request"]["op"] = "x\nM2: request seq=9 -> ACCEPTED, added to ledger"
+        message["op"] = "x\nM2: request seq=9 -> ACCEPTED, added to ledger"
         self.assertFalse(self.ok(message))
         request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
         self.assertEqual(len(request_lines), 1)  # the real line; the newline made no second one
 
     def test_seq_with_newline_cannot_fake_a_log_line(self):
         message = self.peer.request(1)
-        message["request"]["seq"] = "9\nM2: request seq=9 -> ACCEPTED, added to ledger"
+        message["seq"] = "9\nM2: request seq=9 -> ACCEPTED, added to ledger"
         self.assertFalse(self.ok(message))
         request_lines = [line for line in self.log_text().splitlines() if "request seq=" in line]
         self.assertEqual(len(request_lines), 1)
 
     def test_tampered_body_rejected(self):
         message = self.peer.request(1, body={"amount": 10})
-        message["request"]["body"] = {"amount": 99999}
+        message["body"] = {"amount": 99999}
         self.assertFalse(self.ok(message))
         self.assertEqual(self.server.state.ledger, [])
 
@@ -496,29 +496,50 @@ class RequestTests(ServerTestCase):
     def test_request_signed_for_another_group_rejected(self):
         message = self.peer.request(1)
         transcript = request_transcript("1-2", "M1", 1, "spend", {"amount": 10})
-        message["request"]["sig"] = self.me.private_key.sign(
+        message["sig"] = self.me.private_key.sign(
             canonical_json(transcript), ec.ECDSA(hashes.SHA256())).hex()
         self.assertFalse(self.ok(message))
 
     def test_request_with_group_or_name_fields_rejected(self):
         for extra in ({"group": GROUP}, {"name": "M1"}):
             message = self.peer.request(1)
-            message["request"].update(extra)
+            message.update(extra)
             self.assertFalse(self.ok(message), extra)
 
     def test_handout_shape_request_accepted(self):
         message = self.peer.request(1)
-        self.assertEqual(set(message["request"]), {"op", "seq", "body", "sig"})
+        self.assertEqual(set(message), {"op", "seq", "body", "sig"})
         self.assertTrue(self.ok(message))
+
+    def test_request_on_the_wire_is_exactly_op_seq_body_sig(self):
+        message = self.peer.request(1)
+        self.assertEqual(set(message), {"op", "seq", "body", "sig"})
+        self.assertEqual(message["op"], "spend")
+        self.assertNotIn("request", message)
+        self.assertTrue(self.ok(message))
+
+    def test_unknown_op_without_login_rejected_not_accepted(self):
+        fresh = self.connect(self.identity("M2"))
+        message = fresh.request(1)
+        message["op"] = "frobnicate"
+        self.assertEqual(fresh.ask(message), {"op": "request-result", "ok": False})
+        self.assertEqual(self.server.state.ledger, [])
+        self.assertNotIn("ACCEPTED", self.log_text())
+
+    def test_control_op_names_are_not_requests(self):
+        message = self.peer.request(1)
+        message["op"] = "register"  # handled as the register control message, not a request
+        self.assertEqual(self.peer.ask(message)["op"], "register-result")
+        self.assertEqual(self.server.state.ledger, [])
 
     def test_request_before_login_rejected(self):
         fresh = self.connect(self.identity("M2"))
         self.assertFalse(fresh.ask(fresh.request(1))["ok"])
 
     def test_malformed_requests_rejected_without_crash(self):
-        for bad in (None, 5, [], {}, {"seq": "x"}, {"name": "M1", "seq": 1}):
-            self.assertFalse(self.ok({"op": "request", "request": bad}))
-        self.assertFalse(self.ok({"op": "request"}))
+        for bad in ({"op": "spend"}, {"op": "spend", "seq": "x"}, {"op": "spend", "name": "M1", "seq": 1},
+                    {"op": "request"}, {"op": "spend", "seq": 1, "body": 5, "sig": 7}):
+            self.assertFalse(self.ok(bad))
         self.assertTrue(self.ok(self.peer.request(1)))
 
 
