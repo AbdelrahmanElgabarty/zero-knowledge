@@ -1,12 +1,9 @@
-server   08:46:59  WEAK MODE: unsigned-handshake
-server   08:46:59  listening on port 5050
-server   08:48:28  stopped
-server   08:48:29  WEAK MODE: unsigned-handshake
-server   08:48:29  listening on port 5050
-server   08:48:41  M1: certificate OK (group 16003070-16006612-16007284-16008929)
-server   08:48:41  M1: sent server certificate, Y=046a3d24 sig=30450221
-server   08:48:41  M1: member signature NOT checked (weak): X=04754a0d Y=046a3d24
-server   08:48:41  M1: connected, secure channel up
-server   08:48:41  M1: register X_M=a8a4d654 accepted
-server   08:48:41  connection 61643 closed: unexpected counter: got 0, expected 1
-server   08:48:41  connection 61643 ended
+server   15:59:58  WEAK MODE: unsigned-handshake
+server   15:59:58  listening on port 5050
+server   16:00:08  M1: certificate OK (group 16003070-16006612-16007284-16008929)
+server   16:00:08  M1: sent server certificate, Y=04072a90 sig=(none)
+server   16:00:08  M1: member signature NOT checked (weak): X=04cde907 Y=04072a90
+server   16:00:08  M1: connected, secure channel up
+server   16:00:08  M1: register X_M=7f24fa5b accepted
+server   16:00:08  connection 57697 closed: unexpected counter: got 0, expected 1
+server   16:00:08  connection 57697 ended

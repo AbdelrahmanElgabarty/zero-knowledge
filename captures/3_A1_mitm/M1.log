@@ -1,13 +1,13 @@
-M1       22:24:18  WEAK MODE: unsigned-handshake
-M1       22:24:18  connected to 127.0.0.1:6000
-M1       22:24:18  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=04945ef5
-M1       22:24:18  handshake: server certificate OK (group 16003070-16006612-16007284-16008929)
-M1       22:24:18  handshake: Y=0421db20 accepted WITHOUT a server signature (weak)
-M1       22:24:18  handshake: sent our signature sig=(none)
-M1       22:24:18  channel: session keys derived, AES-256-GCM on
-M1       22:24:18  register M1: X_M=dd9c1e36 accepted
-M1       22:24:18  login (interactive): sending R=ed798775
-M1       22:24:18  login M1 (interactive): R=ed798775 e=a5fa4763 z=23b68508: OK
-M1       22:24:18  request M1 seq 1 spend {"amount": 50, "reason": "pizza"}: sending, sig=30450220
-M1       22:24:18  request M1 seq 1 spend: accepted by the server
-M1       22:24:18  connection closed
+M1       15:58:09  WEAK MODE: unsigned-handshake
+M1       15:58:09  connected to 127.0.0.1:6000
+M1       15:58:09  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=04b8b71b
+M1       15:58:09  handshake: server certificate OK (group 16003070-16006612-16007284-16008929)
+M1       15:58:09  handshake: Y=0490e78f accepted WITHOUT a server signature (weak)
+M1       15:58:09  handshake: sent our signature sig=(none)
+M1       15:58:09  channel: session keys derived, AES-256-GCM on
+M1       15:58:10  register M1: X_M=1ab9ab07 accepted
+M1       15:58:10  login (interactive): sending R=fdd75c26
+M1       15:58:10  login M1 (interactive): R=fdd75c26 e=c49eb5b7 z=318395fc: OK
+M1       15:58:10  request M1 seq 1 spend {"amount": 50, "reason": "pizza"}: sending, sig=30440220
+M1       15:58:10  request M1 seq 1 spend: accepted by the server
+M1       15:58:10  connection closed
