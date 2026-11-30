@@ -51,4 +51,4 @@ Source: `docs/WIRE_PROTOCOL.md`. Two groups are used. The handshake is ECDH on P
 
 ## 3. Attack A1
 
-**A1:** Mallory's goal is to impersonate the server to a member (man-in-the-middle). The weakness is the unsigned handshake, so she can put her own Y in the reply. The fix is that the server's step 2 signature is checked, and a member that receives none refuses with "server signature MISSING".
+**A1:** Mallory's goal is to sit between a member and the server (man-in-the-middle: the member connects to her, she relays to the server) and read or tamper with the session by substituting her own key shares. The weakness is the unsigned handshake (`--weak unsigned-handshake`), so nothing proves that X and Y belong to the real parties. The fix is that the server's step 2 signature is checked, so the member refuses with "server signature MISSING"; even in weak mode a signed request cannot be altered, because Mallory cannot forge the member's signature.
