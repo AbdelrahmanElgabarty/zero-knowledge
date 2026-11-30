@@ -4,10 +4,10 @@
 
 | Member | Student ID |
 |---|---|
-| Engy | 16007284 |
-| Nourine | 16006612 |
-| Ziad | 16003070 |
-| Abdelrahman | 16008929 |
+| Engy Rashdan | 16007284 |
+| Nourine Rasmy | 16006612 |
+| Ziad Mohsen | 16003070 |
+| Abdelrahman ElGabarty | 16008929 |
 
 Source: `docs/WIRE_PROTOCOL.md`. Two groups are used. The handshake is ECDH on P-256, so X = x·G and Y = y·G are P-256 points. Login is Schnorr in RFC 3526 group 14 (modulus p, q = (p-1)/2, g = 4), so X_M = g^x_M mod p, R = g^k mod p, and exponents are mod q.
 
@@ -52,3 +52,4 @@ Source: `docs/WIRE_PROTOCOL.md`. Two groups are used. The handshake is ECDH on P
 ## 3. Attack A1
 
 **A1:** Mallory's goal is to sit between a member and the server (man-in-the-middle: the member connects to her, she relays to the server) and read or tamper with the session by substituting her own key shares. The weakness is the unsigned handshake (`--weak unsigned-handshake`), so nothing proves that X and Y belong to the real parties. The fix is that the server's step 2 signature is checked, so the member refuses with "server signature MISSING"; even in weak mode a signed request cannot be altered, because Mallory cannot forge the member's signature.
+
