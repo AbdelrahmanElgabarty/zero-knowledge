@@ -1,6 +1,8 @@
 """Milestone 1 certificates: creation and verification."""
+import os
 from dataclasses import dataclass, asdict
 from datetime import date
+from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -46,6 +48,27 @@ def public_key_to_pem(key: ec.EllipticCurvePublicKey) -> str:
         serialization.Encoding.PEM,
         serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode("ascii")
+
+
+PRIVATE_KEY_FILE = "private_key.pem"   # never leaves its owner's folder
+PUBLIC_KEY_FILE = "public_key.pem"     # what the founder reads to issue the certificate
+
+
+def create_own_key_pair(folder: Path) -> str:
+    """Run by the server or a member for itself: create a fresh P-256 key pair
+    in its own folder. The private key is written owner-readable only (where
+    supported) and is never returned; only the public key PEM is."""
+    folder.mkdir(parents=True, exist_ok=True)
+    key = generate_private_key()
+    private_path = folder / PRIVATE_KEY_FILE
+    descriptor = os.open(private_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(private_key_to_pem(key))
+    public_pem = public_key_to_pem(key.public_key())
+    (folder / PUBLIC_KEY_FILE).write_text(public_pem, encoding="ascii")
+    (folder / "cert.json").unlink(missing_ok=True)  # an old certificate names an old key
+    del key
+    return public_pem
 
 
 def load_private_key(pem) -> ec.EllipticCurvePrivateKey:

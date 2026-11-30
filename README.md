@@ -76,6 +76,8 @@ python -m treasury.member --name M2 --register --login noninteractive --spend 25
 
 This brings up the founder (once), the server, and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request — covering the M1 "Show live" checklist (both login modes, signed requests in the ledger).
 
+**Keys and certificates.** The server and each member create their own P-256 key pair; the founder only signs their public key. During `founder --reset`, for every program whose `runtime/<name>/public_key.pem` is missing, the founder starts that program's own key generation as a separate process (`python -m treasury.server --keygen`, `python -m treasury.member --name M1 --keygen`). That process writes `private_key.pem` and `public_key.pem` into its own folder and logs the public key hash in its own log. The founder then reads only `public_key.pem`, logs `received public key of <name>: hash ...`, and writes `cert.json` and `founder.pub` into that folder. The founder never reads `private_key.pem`. To make the keys yourself instead, run each `--keygen` command first, then `python -m treasury.founder --n 4` without `--reset` (`--reset` deletes the program folders, keys included).
+
 ### A1 — MITM on the unsigned handshake
 
 **Weak mode:**

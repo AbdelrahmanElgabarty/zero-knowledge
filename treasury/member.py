@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import config, framing
-from .certificates import verify_certificate
+from .certificates import PUBLIC_KEY_FILE, create_own_key_pair, verify_certificate
 from .channel import (
     ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
     public_key_from_hex, public_key_to_hex,
@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
     WEAKNESS_NAMES, program_dir, validate_group,
 )
-from .encoding import H, canonical_json
+from .encoding import H, canonical_json, sha256
 from .framing import ProtocolError, recv_json, send_json
 from .logging_utils import get_logger
 from .login import (
@@ -407,6 +407,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--private-key", type=Path, help="default: runtime/<name>/private_key.pem")
     parser.add_argument("--certificate", type=Path, help="default: runtime/<name>/cert.json")
     parser.add_argument("--founder-pub", type=Path, help="default: runtime/<name>/founder.pub")
+    parser.add_argument("--keygen", action="store_true",
+                        help="create this member's own P-256 key pair in runtime/<name>/ and exit "
+                             "(founder.py runs this at setup when the public key is missing)")
     return parser
 
 
@@ -423,6 +426,14 @@ def run(client: MemberClient, args: argparse.Namespace) -> bool:
     return True
 
 
+def create_key_pair(directory: Path, log) -> None:
+    """The member creates its own key pair; only the public key is shown."""
+    public_pem = create_own_key_pair(directory)
+    log.info("created own P-256 key pair, public key hash %s (private key stays in %s; "
+             "public key written to %s for the founder)", short(sha256(public_pem.encode()).hex()),
+             directory, directory / PUBLIC_KEY_FILE)
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -436,6 +447,9 @@ def main() -> None:
         log.warning("weakness %s has no effect in member.py (Milestone 1)", args.weak)
 
     directory = program_dir(args.name)
+    if args.keygen:
+        create_key_pair(directory, log)
+        return
     try:
         identity = load_identity(args.name,
                                  args.private_key or directory / "private_key.pem",

@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from .certificates import check_certificate
+from .certificates import PUBLIC_KEY_FILE, check_certificate, create_own_key_pair
 from .channel import (
     ChannelError, SecureChannel, derive_directional_keys, generate_p256_keypair,
     public_key_from_hex, public_key_to_hex,
@@ -28,7 +28,7 @@ from .config import (
     GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS, WEAKNESS_NAMES, G, P, Q,
     program_dir, validate_group,
 )
-from .encoding import canonical_json, is_valid_element, short
+from .encoding import canonical_json, is_valid_element, sha256, short
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
@@ -396,6 +396,14 @@ class Server:
         return {"op": "request-result", "ok": ok}
 
 
+def create_key_pair(directory: Path, log) -> None:
+    """The server creates its own key pair; only the public key is shown."""
+    public_pem = create_own_key_pair(directory)
+    log.info("created own P-256 key pair, public key hash %s (private key stays in %s; "
+             "public key written to %s for the founder)", short(sha256(public_pem.encode())),
+             directory, directory / PUBLIC_KEY_FILE)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Treasury server")
     parser.add_argument("--host", default=HOST)
@@ -405,9 +413,15 @@ def main() -> None:
                         help="folder with private_key.pem and cert.json")
     parser.add_argument("--founder-pub", type=Path, default=None,
                         help="default: <key-dir>/founder.pub")
+    parser.add_argument("--keygen", action="store_true",
+                        help="create this server's own P-256 key pair in <key-dir> and exit "
+                             "(founder.py runs this at setup when the public key is missing)")
     args = parser.parse_args()
     validate_group()
     log = get_logger("server")
+    if args.keygen:
+        create_key_pair(args.key_dir, log)
+        return
     if args.weak in SERVER_WEAKNESSES:
         log.warning("WEAK MODE: %s", args.weak)
     elif args.weak:
