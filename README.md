@@ -17,11 +17,9 @@ See `PLAN.md` for the full sprint schedule, role split, and module descriptions,
 
 - **`main`** — the submission branch. Protected. **Only the repo owner can merge into `main`**, and only once, near the deadline, after `develop` is fully tested and the deliverables checklist is complete.
 - **`develop`** — the actual working branch. Everyone branches off this, and PRs merge back into this, for the entire project.
-- **Feature branches**, one per person per milestone, named:
-  ```
-  feature/<component>-<milestone>
-  ```
-  where `<component>` is the file/role you own (`server`, `member`, `founder`, `mallory`) — e.g. `feature/server-m1`, `feature/member-m2`, `feature/mallory-m3-attack`. Since each component maps to exactly one person for the whole project, the name identifies both the owner and the piece at a glance. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
+- **Feature branches**, one per person per milestone, named: 
+feature/<component>-<milestone>
+where `<component>` is the file/role you own (`server`, `member`, `founder`, `mallory`) — e.g. `feature/server-m1`, `feature/member-m2`, `feature/mallory-m3-attack`. Since each component maps to exactly one person for the whole project, the name identifies both the owner and the piece at a glance. Keep branches short-lived — open the PR as soon as the piece is testable, not when it's "finished."
 
 ## Workflow
 
@@ -52,23 +50,93 @@ source venv/bin/activate   # or venv\Scripts\activate on Windows
 pip install -r requirements.txt
 ```
 
-Commands for running each program, milestone, and attack will be added here by **D** once each piece is working — this section is intentionally incomplete until then.
+Commands for running each program, Milestone 1, and attack A1 are in the **Milestone 1** section below.
 
-## A1 — MITM on the unsigned handshake
+## Milestone 1 — Secure channel and login
 
+### Start the programs
+
+Four terminals, in order, each with the virtual environment activated:
+
+```bash
+# Terminal 1 — one-time setup
+python -m treasury.founder --reset --n 4
+
+# Terminal 2 — leave running
+python -m treasury.server
+
+# Terminal 3 — leave running
+python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
+
+# Terminal 4 — leave running
+python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
+```
+
+This brings up the founder (once), the server, and two members who each register, log in (M1 interactive, M2 non-interactive), and send one signed request — covering the M1 "Show live" checklist (both login modes, signed requests in the ledger).
+
+### A1 — MITM on the unsigned handshake
+
+**Weak mode:**
+
+```bash
 python -m treasury.founder --reset --n 4
 python -m treasury.server --weak unsigned-handshake
 python -m treasury.mallory --attack A1 --weak unsigned-handshake
 python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake
+```
 
-# tamper check (shows a signed request can't be altered even in weak mode)
+**Tamper check** (shows a signed request can't be altered even in weak mode):
+
+```bash
 python -m treasury.mallory --attack A1 --weak unsigned-handshake --tamper-field amount --tamper-value 5000
+```
 
-# secure mode (drop --weak from server and member only)
+**Secure mode** (drop `--weak` from server and member only):
+
+```bash
 python -m treasury.founder --reset --n 4
 python -m treasury.server
 python -m treasury.mallory --attack A1 --weak unsigned-handshake
 python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza
+```
 
-# capture 6 (replayed frame) -- resend the first member->server frame verbatim
+### Making the captures
+
+Wireshark: loopback interface (`lo0`), filter `tcp.port == 5050 || tcp.port == 6000`. Start the capture before the first terminal command in each sequence below; clear `runtime/` first so the logs hold only that one run.
+
+```bash
+rm -rf runtime
+```
+
+**1_plain** (plaintext, no encryption):
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server --weak no-encryption
+python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza --weak no-encryption
+```
+
+**2_secure** (same run, secure version):
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server
+python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
+```
+
+**3_A1_mitm**: the A1 weak-mode sequence above.
+
+**6_replayed_frame**:
+
+```bash
+python -m treasury.founder --reset --n 4
+python -m treasury.server --weak unsigned-handshake
 python -m treasury.mallory --attack A1 --weak unsigned-handshake --replay-nth 1
+python -m treasury.member --name M1 --port 6000 --register --login interactive --spend 50 --reason pizza --weak unsigned-handshake
+```
+
+After each capture: save the `.pcapng` into its own folder under `captures/`, then copy that run's logs in:
+
+```bash
+cp runtime/logs/*.log captures/<folder-name>/
+```
