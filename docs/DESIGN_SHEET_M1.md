@@ -46,3 +46,6 @@ Source: `docs/WIRE_PROTOCOL.md`. G is the curve base point, n its order, and all
 6. **Non-interactive login:** same proof, but e is derived by hashing R and N, so the member sends (R, z) in one message.
 7. **Signed request:** member sends (seq, request, signature over x_M); server checks the signature with X_M and that seq is higher than the last seen.
 
+## 3. Attack A1
+
+**A1:** Mallory's goal is to impersonate the server (man-in-the-middle). The weakness is the unsigned handshake, so she can substitute her own Y. The fix is that the server signs its handshake message and the member checks that signature, so a member that receives no valid signature refuses with "server signature MISSING".
