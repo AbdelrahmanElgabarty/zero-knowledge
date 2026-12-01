@@ -32,3 +32,5 @@ founder_secret*
 A_PROGRESS.md
 
 runtime/
+# Raw screen recordings stay local; only the re-encoded demo (recordings/*.mp4) is committed
+recordings/*.mov
