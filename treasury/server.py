@@ -211,6 +211,11 @@ class Server:
 
     def close(self) -> None:
         self.closed = True
+        try:
+            # On Linux, close() alone leaves a thread blocked in accept(); shutdown wakes it.
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # Windows: closing the socket is what wakes accept()
         self.listener.close()
 
     def serve_connection(self, conn: socket.socket, address) -> None:

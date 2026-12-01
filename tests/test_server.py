@@ -605,5 +605,47 @@ class ShortChallengeTests(ChallengeSizeTests):
     test_challenge_is_128_bits_by_default = None
 
 
+class FlakyListener:
+    """Wraps a real listening socket; the first accept() fails like EMFILE does."""
+
+    def __init__(self, listener):
+        self.listener = listener
+        self.failures_left = 1
+
+    def accept(self):
+        if self.failures_left:
+            self.failures_left -= 1
+            raise OSError(24, "Too many open files")
+        return self.listener.accept()
+
+    def __getattr__(self, attribute):
+        return getattr(self.listener, attribute)
+
+
+class AcceptErrorTests(ServerTestCase):
+    def setUp(self):
+        self.founder = certificates.generate_private_key()
+        server_key, server_cert = issue(self.founder, "server")
+        self.log = Log()
+        self.server = Server(ServerIdentity(server_key, server_cert, self.founder.public_key()),
+                             self.log, "127.0.0.1", 0, self.weak)
+        self.server.listener = FlakyListener(self.server.listener)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.close)
+
+    def test_transient_accept_error_is_logged_and_server_keeps_serving(self):
+        peer = self.connect(self.identity())
+        self.assertTrue(peer.register(pow(G, 5, P)))  # a full round trip after the failure
+        self.assertIn("accept failed", self.log_text())
+        self.assertIn("M1: connected", self.log_text())
+        self.assertTrue(self.thread.is_alive())
+
+    def test_loop_stops_after_close(self):
+        self.server.close()
+        self.thread.join(timeout=5)
+        self.assertFalse(self.thread.is_alive())
+
+
 if __name__ == "__main__":
     unittest.main()
