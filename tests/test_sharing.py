@@ -1,10 +1,16 @@
-"""Unit tests for Milestone 2 Shamir sharing (M2-01)."""
+"""Unit tests for Milestone 2 Shamir sharing and commitments (M2-01, M2-02)."""
 import itertools
 import secrets
 import unittest
 
-from treasury.config import Q
-from treasury.sharing import evaluate_polynomial, make_shares
+from treasury.config import G, P, Q
+from treasury.sharing import (
+    evaluate_polynomial,
+    make_commitments,
+    make_shares,
+    vault_public_key,
+    verification_key,
+)
 
 
 def _reconstruct_at_zero(points: list[tuple[int, int]], q: int) -> int:
@@ -39,7 +45,6 @@ class PolynomialAndSharesTests(unittest.TestCase):
             self.assertEqual(_reconstruct_at_zero(points, Q), secret)
 
     def test_t_minus_1_shares_do_not_give_secret(self):
-        # Deterministic polynomial with non-zero leading coefficient a_2 = 7
         secret = 123456789
         coeffs = [secret, 987654321, 7]
         shares = [evaluate_polynomial(coeffs, i, Q) for i in range(1, 6)]
@@ -66,6 +71,30 @@ class PolynomialAndSharesTests(unittest.TestCase):
             make_shares(-1, t=3, n=5, q=Q)
         with self.assertRaises(ValueError):
             make_shares(Q, t=3, n=5, q=Q)
+
+
+class CommitmentsAndVerificationKeysTests(unittest.TestCase):
+    def test_commitments_match_shares_and_vault_key(self):
+        secret = 1 + secrets.randbelow(Q - 1)
+        coeffs, shares = make_shares(secret, t=3, n=5, q=Q)
+        commitments = make_commitments(coeffs, P, G)
+        self.assertEqual(len(commitments), 3)
+        self.assertEqual(vault_public_key(commitments), pow(G, secret, P))
+        for i, s_i in enumerate(shares, start=1):
+            h_i = verification_key(i, commitments, P, Q)
+            self.assertEqual(pow(G, s_i, P), h_i)
+            # Changing the share breaks the equality
+            self.assertNotEqual(pow(G, (s_i + 1) % Q, P), h_i)
+
+    def test_general_t_commitments(self):
+        for t, n in [(2, 4), (4, 5)]:
+            with self.subTest(t=t, n=n):
+                secret = 1 + secrets.randbelow(Q - 1)
+                coeffs, shares = make_shares(secret, t=t, n=n, q=Q)
+                commitments = make_commitments(coeffs, P, G)
+                self.assertEqual(len(commitments), t)
+                for i, s_i in enumerate(shares, start=1):
+                    self.assertEqual(pow(G, s_i, P), verification_key(i, commitments, P, Q))
 
 
 if __name__ == "__main__":
