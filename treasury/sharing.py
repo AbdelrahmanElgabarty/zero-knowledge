@@ -1,13 +1,35 @@
 """Milestone 2 Shamir sharing and public commitments."""
+import secrets
+
 
 def evaluate_polynomial(coefficients: list[int], x: int, q: int) -> int:
-    """TODO: evaluate f(x)=a0+a1*x+... modulo q using Horner's method."""
-    raise NotImplementedError
+    """Evaluate f(x) = a_0 + a_1*x + ... + a_(t-1)*x^(t-1) mod q using Horner's method."""
+    if not coefficients:
+        raise ValueError("coefficients must not be empty")
+    if q <= 0:
+        raise ValueError("q must be positive")
+    result = 0
+    for coeff in reversed(coefficients):
+        result = (result * x + coeff) % q
+    return result
 
 
 def make_shares(secret: int, t: int, n: int, q: int) -> tuple[list[int], list[int]]:
-    """TODO: random degree-(t-1) polynomial; return coefficients and shares."""
-    raise NotImplementedError
+    """Build a random degree-(t-1) polynomial with f(0) = secret mod q.
+
+    Returns (coefficients, shares) where:
+      - coefficients = [s, a_1, ..., a_(t-1)] with a_k drawn via secrets in 0..q-1
+      - shares = [f(1), f(2), ..., f(n)] mod q (member Mi gets shares[i - 1])
+    """
+    if not (1 <= t <= n):
+        raise ValueError(f"require 1 <= t <= n, got t={t}, n={n}")
+    if q <= 1:
+        raise ValueError("q must be > 1")
+    if not (0 <= secret < q):
+        raise ValueError("secret must be in 0..q-1")
+    coefficients = [secret] + [secrets.randbelow(q) for _ in range(t - 1)]
+    shares = [evaluate_polynomial(coefficients, i, q) for i in range(1, n + 1)]
+    return coefficients, shares
 
 
 def verify_share(share: int, member_index: int, commitments: list[int], p: int, q: int, g: int) -> bool:
