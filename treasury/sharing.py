@@ -1,6 +1,8 @@
 """Milestone 2 Shamir sharing and public commitments."""
 import secrets
 
+from .config import G, P, Q
+
 
 def evaluate_polynomial(coefficients: list[int], x: int, q: int) -> int:
     """Evaluate f(x) = a_0 + a_1*x + ... + a_(t-1)*x^(t-1) mod q using Horner's method."""
@@ -30,6 +32,34 @@ def make_shares(secret: int, t: int, n: int, q: int) -> tuple[list[int], list[in
     coefficients = [secret] + [secrets.randbelow(q) for _ in range(t - 1)]
     shares = [evaluate_polynomial(coefficients, i, q) for i in range(1, n + 1)]
     return coefficients, shares
+
+
+def make_commitments(coefficients: list[int], p: int = P, g: int = G) -> list[int]:
+    """Compute public commitments C_k = g^(a_k) mod p (C_0 = g^s mod p)."""
+    if not coefficients:
+        raise ValueError("coefficients must not be empty")
+    return [pow(g, a_k, p) for a_k in coefficients]
+
+
+def vault_public_key(commitments: list[int]) -> int:
+    """Return the vault's public key h = C_0."""
+    if not commitments:
+        raise ValueError("commitments must not be empty")
+    return commitments[0]
+
+
+def verification_key(member_index: int, commitments: list[int],
+                     p: int = P, q: int | None = None) -> int:
+    """Compute member i's verification key h_i = prod_{k=0}^{t-1} C_k^(i^k) mod p."""
+    if isinstance(member_index, bool) or not isinstance(member_index, int) or member_index <= 0:
+        raise ValueError("member_index must be a positive integer")
+    if not commitments:
+        raise ValueError("commitments must not be empty")
+    h_i = 1
+    for k, c_k in enumerate(commitments):
+        exponent = pow(member_index, k, q) if q is not None else member_index ** k
+        h_i = (h_i * pow(c_k, exponent, p)) % p
+    return h_i
 
 
 def verify_share(share: int, member_index: int, commitments: list[int], p: int, q: int, g: int) -> bool:
