@@ -1,5 +1,5 @@
 """Treasury server: signed handshake, encrypted channel, login, signed requests
-(Milestone 1), and the founder's signed commitments (Milestone 2).
+(Milestone 1), and the founder's signed commitments and vault (Milestone 2).
 
     python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce]
 
@@ -49,6 +49,8 @@ SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no
 
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
+# Signed requests that are answered with stored data: request op -> reply op.
+FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault"}
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
@@ -149,6 +151,7 @@ class ServerState:
         self.last_seq = {}        # name -> last accepted request number
         self.ledger = []          # accepted requests, in order
         self.commitments = None   # {"t", "n", "C", "sig"} as the founder uploaded them
+        self.vault = None         # {"c1", "c2", "file", "sig"} as the founder uploaded them
         self.nonces = NonceBook(weak)
         self.lock = threading.Lock()
 
@@ -167,6 +170,16 @@ class ServerState:
                 self.commitments = upload
                 return "stored"
             same = all(self.commitments[key] == upload[key] for key in ("t", "n", "C"))
+            return "same" if same else "different"
+
+    def store_vault(self, upload: dict) -> str:
+        """Keep the first upload: "stored", "same" (identical values, nothing
+        changes) or "different" (refused)."""
+        with self.lock:
+            if self.vault is None:
+                self.vault = upload
+                return "stored"
+            same = all(self.vault[key] == upload[key] for key in ("c1", "c2", "file"))
             return "same" if same else "different"
 
     def accept_request(self, name: str, public_key, request: dict) -> bool:
@@ -277,11 +290,9 @@ class Server:
             message = recv_json(conn)
 
     def answer_upload(self, message: dict) -> dict:
-        if message["op"] == "upload-commitments":
-            return self.on_upload_commitments(message)
-        self.log.warning("founder upload: received op=%s -> REFUSED: not implemented yet",
-                         op_of(message))
-        return {"op": "upload-result", "ok": False}
+        handlers = {"upload-commitments": self.on_upload_commitments,
+                    "upload-vault": self.on_upload_vault}
+        return handlers[message["op"]](message)
 
     # --- handshake -------------------------------------------------------------
 
@@ -463,8 +474,8 @@ class Server:
                          session.name, op_of(message))
         return {"op": "upload-result", "ok": False}
 
-    def upload_refused(self, why: str) -> dict:
-        self.log.warning("founder upload: upload-commitments received -> REJECTED: %s", why)
+    def upload_refused(self, why: str, op: str = "upload-commitments") -> dict:
+        self.log.warning("founder upload: %s received -> REJECTED: %s", op, why)
         return {"op": "upload-result", "ok": False}
 
     def on_upload_commitments(self, message: dict) -> dict:
@@ -503,13 +514,57 @@ class Server:
                       else "ACCEPTED, same values already stored, nothing changed")
         return {"op": "upload-result", "ok": True}
 
+    def on_upload_vault(self, message: dict) -> dict:
+        """Store the founder's c_1, c_2 and encrypted file after checking shape,
+        signature and elements."""
+        c1_hex, c2_hex, file_hex, sig = (message.get(key) for key in ("c1", "c2", "file", "sig"))
+
+        def refused(why: str) -> dict:
+            return self.upload_refused(why, "upload-vault")
+
+        values = []
+        for label, text in (("c1", c1_hex), ("c2", c2_hex)):
+            value = parse_hex(text, ELEMENT_HEX_DIGITS)
+            # One spelling per number, so equal values are equal strings.
+            if value is None or format(value, "x") != text:
+                return refused(f"{label}={wire_short(text)} "
+                               "is not lowercase hex without leading zeros")
+            values.append(value)
+        c1, c2 = values
+        shown = f"c1={short(c1)} c2={short(c2)}"
+        if not (isinstance(file_hex, str) and len(file_hex) % 2 == 0
+                and LOWER_HEX.fullmatch(file_hex)):
+            size = (f"{len(file_hex)} characters" if isinstance(file_hex, str)
+                    else type(file_hex).__name__)
+            return refused(f"{shown}: file={wire_short(file_hex)} ({size}) is not lowercase hex "
+                           "of at least one whole byte")
+        file_hash = sha256(bytes.fromhex(file_hex)).hex()
+        shown += (f" file={file_hex[:8]} ({len(file_hex) // 2} bytes) "
+                  f"SHA-256={file_hash[:8]} sig={short_sig(sig)}")
+        transcript = ["vault", GROUP, c1_hex, c2_hex, file_hash]
+        if not (isinstance(sig, str) and LOWER_HEX.fullmatch(sig)
+                and signature_ok(self.identity.founder_public_key, transcript, sig)):
+            return refused(f"{shown}: founder signature INVALID")
+        for label, value in (("c1", c1), ("c2", c2)):
+            if not is_valid_element(value):
+                return refused(f"{shown}: {label}={short(value)} is not a group element")
+        result = self.state.store_vault({"c1": c1_hex, "c2": c2_hex, "file": file_hex,
+                                         "sig": sig})
+        if result == "different":
+            return refused(f"{shown}: signature OK, but a different vault is already stored")
+        self.log.info("founder upload: upload-vault received: %s: signature OK, elements OK -> %s",
+                      shown,
+                      "ACCEPTED, stored" if result == "stored"
+                      else "ACCEPTED, same values already stored, nothing changed")
+        return {"op": "upload-result", "ok": True}
+
     def on_request(self, session: Session, message: dict) -> dict:
         """The message is the request itself: {"op", "seq", "body", "sig"}.
-        get-commitments is such a request; its reply carries the commitments."""
+        get-commitments and get-vault are such requests; their replies carry the
+        stored commitments or vault."""
         request = message
         sig = short_sig(request.get("sig"))
-        wants_commitments = request.get("op") == "get-commitments"
-        refused = {"op": "commitments" if wants_commitments else "request-result", "ok": False}
+        refused = {"op": FETCH_REPLIES.get(request.get("op"), "request-result"), "ok": False}
         if not session.logged_in:
             self.log.warning("%s: request op=%s REJECTED: not logged in, sig=%s",
                              session.name, op_of(message), sig)
@@ -523,8 +578,10 @@ class Server:
                       else "REJECTED (signature or seq check failed)")
         if not ok:
             return refused
-        if wants_commitments:
+        if request["op"] == "get-commitments":
             return self.send_commitments(session)
+        if request["op"] == "get-vault":
+            return self.send_vault(session)
         return {"op": "request-result", "ok": True}
 
     def send_commitments(self, session: Session) -> dict:
@@ -538,6 +595,17 @@ class Server:
                       session.name, stored["t"], stored["n"],
                       ", ".join(value[:8] for value in stored["C"]), short_sig(stored["sig"]))
         return {"op": "commitments", **stored}
+
+    def send_vault(self, session: Session) -> dict:
+        """The reply to an accepted get-vault request."""
+        stored = self.state.vault
+        if stored is None:
+            self.log.warning("%s: get-vault -> nothing sent: nothing uploaded yet", session.name)
+            return {"op": "vault", "ok": False}
+        self.log.info("%s: get-vault received -> sent c1=%s c2=%s file=%s (%d bytes) sig=%s",
+                      session.name, stored["c1"][:8], stored["c2"][:8], stored["file"][:8],
+                      len(stored["file"]) // 2, short_sig(stored["sig"]))
+        return {"op": "vault", **stored}
 
 
 def create_key_pair(directory: Path, log) -> None:

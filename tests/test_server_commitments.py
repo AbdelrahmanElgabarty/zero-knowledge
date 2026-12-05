@@ -281,11 +281,11 @@ class FounderUploadConnectionTests(CommitmentTestCase):
         self.assertIn("founder upload: upload-commitments received -> REJECTED", self.log_text())
         self.assertNotIn("handshake", self.log_text().replace("no handshake", ""))
 
-    def test_upload_vault_is_not_implemented_yet(self):
+    def test_empty_upload_vault_is_rejected_and_the_connection_stays_open(self):
         founder = self.founder_connection()
-        self.assertEqual(founder.ask({"op": "upload-vault"}), REFUSED)  # M2-14
+        self.assertEqual(founder.ask({"op": "upload-vault"}), REFUSED)
         self.assertEqual(founder.ask(self.upload()), ACCEPTED)  # the connection stayed open
-        self.assertIn("founder upload: received op='upload-vault' -> REFUSED", self.log_text())
+        self.assertIn("founder upload: upload-vault received -> REJECTED", self.log_text())
 
     def test_nothing_but_uploads_is_possible(self):
         peer = self.logged_in_member()
