@@ -48,10 +48,9 @@ shared secret is derived.
 named `founder` to itself: same fields and signature as every other certificate,
 `public_key` is the founder's own public key. It then runs the same handshake and
 uses the same encrypted frames as a member. A founder session may only send
-`upload-commitments` (and later `upload-vault`). The founder does not register or
+`upload-commitments` and `upload-vault`. The founder does not register or
 log in and cannot send signed requests: any other op gets
-`{"op": "refused", "ok": false}` (`upload-vault`, not implemented yet, gets
-`{"op": "upload-result", "ok": false}`) and the connection stays open. A member
+`{"op": "refused", "ok": false}` and the connection stays open. A member
 session that sends `upload-commitments` or `upload-vault` gets
 `{"op": "upload-result", "ok": false}`.
 
@@ -172,6 +171,50 @@ accepted one is added to the ledger. Only the reply differs. `t`, `n`, `C` and
 `sig` are exactly as uploaded, so each member verifies the founder's signature
 itself with `founder.pub` over `["commitments", GROUP, t, n, C]`. A successful
 reply has no `ok` field. `seq` is used up even when nothing is uploaded yet.
+
+### upload-vault (founder session only)
+
+```
+founder -> {"op": "upload-vault", "c1": "<hex c_1>", "c2": "<hex c_2>",
+            "file": "<hex of the encrypted file>", "sig": "<hex>"}
+server  -> {"op": "upload-result", "ok": true|false}
+```
+
+`c_1 = g^r mod p` and `c_2 = m * h^r mod p`. `file` is the encrypted file's bytes
+in lowercase hex, two digits per byte; the server does not look inside it. `sig`
+is the founder's ECDSA P-256 signature (SHA-256) over the canonical bytes of
+`["vault", GROUP, "<hex c_1>", "<hex c_2>", "<hex SHA-256 of the encrypted file>"]`.
+The SHA-256 is of the file's bytes, not of the `file` string. `GROUP` is signed
+but not sent. `c1` and `c2` are signed exactly as sent; each must be lowercase hex
+without `0x` and without leading zeros.
+
+The server stores the upload only if all of these hold; otherwise `ok: false`,
+nothing changes and the reason is logged:
+
+- `c1` and `c2` are hex strings spelled as above;
+- `file` is a non-empty lowercase hex string of even length, for at most
+  1,000,000 bytes (1 MB; hex doubles it and the frame limit is 4 MiB);
+- `sig` verifies with the founder's public key;
+- `c1` and `c2` are valid group elements (`1 < u < p`, `u^q mod p == 1`).
+
+The vault is accepted once, and kept in memory only. A later valid upload with a
+different `c1`, `c2` or `file` gets `ok: false` and is logged. A later valid
+upload with the same `c1`, `c2` and `file` gets `ok: true`; the stored copy,
+including the first `sig`, is kept.
+
+### get-vault (logged-in member, signed request)
+
+```
+member -> {"op": "get-vault", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "vault", "c1": "<hex>", "c2": "<hex>", "file": "<hex>", "sig": "<hex>"}
+server -> {"op": "vault", "ok": false}      (request refused, or nothing uploaded yet)
+```
+
+It is a signed request, handled like `get-commitments`: same transcript, same
+`seq` rule, and an accepted one is added to the ledger. `c1`, `c2`, `file` and
+`sig` are exactly as uploaded, so a member can verify the founder's signature
+itself with `founder.pub`. A successful reply has no `ok` field. `seq` is used up
+even when nothing is uploaded yet.
 
 ### Closing
 
