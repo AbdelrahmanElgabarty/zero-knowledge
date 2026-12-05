@@ -1,11 +1,13 @@
 """M2-13: the founder uploads signed commitments, logged-in members fetch them."""
+import json
 import secrets
+import socket
 import unittest
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from treasury import certificates, framing, member
+from treasury import certificates, framing, member, server
 from treasury.config import G, GROUP, P, Q
 from treasury.encoding import canonical_json, short_sig, to_hex
 from treasury.login import register_login_secret
@@ -19,6 +21,33 @@ ACCEPTED = {"op": "upload-result", "ok": True}
 NOTHING = {"op": "commitments", "ok": False}
 
 
+class FounderConnection:
+    """The founder's side: a plain TCP connection with plain JSON frames."""
+
+    def __init__(self, port):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+
+    def close(self):
+        self.sock.close()
+
+    def send(self, message):
+        framing.send_json(self.sock, message)
+
+    def receive(self):
+        return framing.recv_json(self.sock)
+
+    def ask(self, message):
+        self.send(message)
+        return self.receive()
+
+    def closed_by_server(self):
+        """True if the server closed without sending anything; a timeout is an error."""
+        try:
+            return framing.recv_bytes(self.sock) is None
+        except (ConnectionError, framing.ProtocolError):
+            return True
+
+
 def new_commitments(t=3, n=5):
     coefficients, _ = make_shares(secrets.randbelow(Q), t, n, Q)
     return [to_hex(c) for c in make_commitments(coefficients)]
@@ -30,14 +59,10 @@ class CommitmentTestCase(ServerTestCase):
         return peer.ask(sign_request(peer.identity.private_key, GROUP, peer.identity.name,
                                      seq, "get-commitments", {}))
 
-    def founder_identity(self, signer=None, certified=None):
-        """A certificate named founder. By default it is the real one: issued by
-        the founder to itself."""
-        signer = signer or self.founder
-        certified = certified or signer
-        pem = certificates.public_key_to_pem(certified.public_key())
-        cert = certificates.create_certificate(signer, "founder", pem, "2099-12-31").to_dict()
-        return member.Identity("founder", certified, cert, self.founder.public_key())
+    def founder_connection(self):
+        connection = FounderConnection(self.server.port)
+        self.addCleanup(connection.close)
+        return connection
 
     def upload(self, C=None, t=3, n=5, key=None, group=GROUP):
         C = new_commitments(t, n) if C is None else C
@@ -56,7 +81,7 @@ class CommitmentTestCase(ServerTestCase):
 class UploadAndServeTests(CommitmentTestCase):
     def test_good_upload_is_stored_and_served(self):
         message = self.upload()
-        self.assertEqual(self.connect(self.founder_identity()).ask(message), ACCEPTED)
+        self.assertEqual(self.founder_connection().ask(message), ACCEPTED)
         reply = self.fetch(self.logged_in_member())
         self.assertEqual(reply, {"op": "commitments", "t": 3, "n": 5,
                                  "C": message["C"], "sig": message["sig"]})
@@ -66,12 +91,12 @@ class UploadAndServeTests(CommitmentTestCase):
             canonical_json(["commitments", GROUP, reply["t"], reply["n"], reply["C"]]),
             ec.ECDSA(hashes.SHA256()))
         shown = ", ".join(c[:8] for c in message["C"])
-        self.assertIn(f"founder: upload-commitments received: t=3 n=5 C=[{shown}] "
+        self.assertIn(f"founder upload: upload-commitments received: t=3 n=5 C=[{shown}] "
                       f"sig={short_sig(message['sig'])}", self.log_text())
         self.assertIn(f"M1: get-commitments received -> sent t=3 n=5 C=[{shown}]", self.log_text())
 
     def test_login_noninteractive_also_allows_get_commitments(self):
-        self.connect(self.founder_identity()).ask(self.upload())
+        self.founder_connection().ask(self.upload())
         peer = self.connect(self.identity())
         x_M, X_M = register_login_secret("M1", P, Q, G)
         peer.register(X_M)
@@ -81,7 +106,7 @@ class UploadAndServeTests(CommitmentTestCase):
     def test_other_thresholds(self):
         for t, n in ((1, 1), (2, 4), (4, 5), (5, 5), (3, 5000)):
             self.server.state.commitments = None
-            founder = self.connect(self.founder_identity())
+            founder = self.founder_connection()
             self.assertEqual(founder.ask(self.upload(t=t, n=n)), ACCEPTED, (t, n))
             self.assertEqual(len(self.server.state.commitments["C"]), t)
 
@@ -90,7 +115,7 @@ class UploadAndServeTests(CommitmentTestCase):
         self.assertIn("nothing uploaded yet", self.log_text())
 
     def test_get_without_login_is_refused(self):
-        self.connect(self.founder_identity()).ask(self.upload())
+        self.founder_connection().ask(self.upload())
         peer = self.connect(self.identity())
         self.assertEqual(self.fetch(peer), NOTHING)
         peer.register(register_login_secret("M1", P, Q, G)[1])  # registered is not logged in
@@ -99,7 +124,7 @@ class UploadAndServeTests(CommitmentTestCase):
         self.assertEqual(self.server.state.ledger, [])
 
     def test_get_commitments_must_be_a_signed_request(self):
-        self.connect(self.founder_identity()).ask(self.upload())
+        self.founder_connection().ask(self.upload())
         peer = self.logged_in_member()
         self.assertEqual(peer.ask({"op": "get-commitments"}), NOTHING)  # unsigned
         forged = sign_request(certificates.generate_private_key(), GROUP, "M1", 1,
@@ -111,19 +136,19 @@ class UploadAndServeTests(CommitmentTestCase):
         self.assertEqual([r["op"] for r in self.server.state.ledger], ["get-commitments"])
 
     def test_second_upload_with_different_values_is_rejected(self):
-        founder = self.connect(self.founder_identity())
+        founder = self.founder_connection()
         first = self.upload()
         self.assertEqual(founder.ask(first), ACCEPTED)
         for second in (self.upload(), self.upload(C=first["C"], n=6),
                        self.upload(t=2)):
             self.assertEqual(founder.ask(second), REFUSED)
-        other = self.connect(self.founder_identity())  # also from a new connection
+        other = self.founder_connection()  # also from a new connection
         self.assertEqual(other.ask(self.upload()), REFUSED)
         self.assertEqual(self.server.state.commitments["C"], first["C"])
         self.assertIn("different commitments are already stored", self.log_text())
 
     def test_identical_upload_again_changes_nothing(self):
-        founder = self.connect(self.founder_identity())
+        founder = self.founder_connection()
         first = self.upload()
         again = self.upload(C=first["C"])  # same values, new ECDSA signature
         self.assertEqual(founder.ask(first), ACCEPTED)
@@ -135,7 +160,7 @@ class UploadAndServeTests(CommitmentTestCase):
 class BadUploadTests(CommitmentTestCase):
     def setUp(self):
         super().setUp()
-        self.peer = self.connect(self.founder_identity())
+        self.peer = self.founder_connection()
 
     def assert_refused(self, message, reason):
         del self.log.lines[:]
@@ -206,9 +231,10 @@ class BadUploadTests(CommitmentTestCase):
 
     def test_number_too_long_for_json_closes_only_that_connection(self):
         text = '{"op":"upload-commitments","t":' + "9" * 10_000 + "}"
-        framing.send_bytes(self.peer.sock, self.peer.channel.encrypt(text.encode()))
+        self.assertEqual(self.peer.ask({"op": "upload-commitments"}), REFUSED)
+        framing.send_bytes(self.peer.sock, text.encode())
         self.assertTrue(self.peer.closed_by_server())
-        self.assertEqual(self.connect(self.founder_identity()).ask(self.upload()), ACCEPTED)
+        self.assertEqual(self.founder_connection().ask(self.upload()), ACCEPTED)
 
 
 class WhoMaySendWhatTests(CommitmentTestCase):
@@ -227,24 +253,93 @@ class WhoMaySendWhatTests(CommitmentTestCase):
         self.assertEqual(peer.ask(request), REFUSED)
         self.assertEqual(self.server.state.ledger, [])
 
-    def test_founder_cannot_register_log_in_or_send_member_requests(self):
-        founder = self.connect(self.founder_identity())
-        X_M = register_login_secret("founder", P, Q, G)[1]
+    def test_member_cannot_upload_in_plain_mode_either(self):
+        self.server.weak = "no-encryption"
+        peer = self.connect(self.identity("M2"), "no-encryption")
+        framing.send_json(peer.sock, self.upload())
+        self.assertEqual(framing.recv_json(peer.sock), REFUSED)
+        self.assertIsNone(self.server.state.commitments)
+
+
+class FounderUploadConnectionTests(CommitmentTestCase):
+    def assert_closed_without_reply(self, frame):
+        """After an upload, this later frame ends the connection with no reply."""
+        founder = self.founder_connection()
+        self.assertEqual(founder.ask({"op": "upload-commitments"}), REFUSED)
+        framing.send_bytes(founder.sock, frame)
+        self.assertTrue(founder.closed_by_server(), frame[:60])
+
+    def test_upload_needs_no_handshake_and_the_connection_stays_open(self):
+        founder = self.founder_connection()
+        bad = self.upload(key=certificates.generate_private_key())
+        self.assertEqual(founder.ask(bad), REFUSED)
+        good = self.upload()
+        self.assertEqual(founder.ask(good), ACCEPTED)
+        self.assertEqual(founder.ask(self.upload()), REFUSED)
+        self.assertEqual(founder.ask(good), ACCEPTED)
+        self.assertEqual(self.server.state.commitments["C"], good["C"])
+        self.assertIn("founder upload: upload-commitments received -> REJECTED", self.log_text())
+        self.assertNotIn("handshake", self.log_text().replace("no handshake", ""))
+
+    def test_empty_upload_vault_is_rejected_and_the_connection_stays_open(self):
+        founder = self.founder_connection()
+        self.assertEqual(founder.ask({"op": "upload-vault"}), REFUSED)
+        self.assertEqual(founder.ask(self.upload()), ACCEPTED)  # the connection stayed open
+        self.assertIn("founder upload: upload-vault received -> REJECTED", self.log_text())
+
+    def test_nothing_but_uploads_is_possible(self):
+        peer = self.logged_in_member()
+        X_M = register_login_secret("M2", P, Q, G)[1]
+        signed = sign_request(peer.identity.private_key, GROUP, "M1", 1, "get-commitments", {})
+        before = dict(self.server.state.registered)
         for message in ({"op": "register", "X_M": to_hex(X_M)},
                         {"op": "login-interactive", "R": to_hex(X_M)},
                         {"op": "login-proof", "z": "1"},
                         {"op": "login-noninteractive-start"},
                         {"op": "login-noninteractive-proof", "R": "4", "z": "1"},
-                        {"op": "get-commitments"},
-                        founder.request(1)):
-            self.assertEqual(founder.ask(message), {"op": "refused", "ok": False}, message["op"])
-        self.assertEqual(founder.ask({"op": "upload-vault"}), REFUSED)  # M2-14
-        self.assertEqual(self.server.state.registered, {})
+                        {"op": "get-commitments"}, signed, peer.request(1),
+                        {"op": "get-vault"}, {"op": "Upload-commitments"},
+                        {"op": ["upload-commitments"]}, {"op": 5}, {}, {"cert": {}, "X": "04"},
+                        ["upload-commitments"], "upload-commitments", 5, None):
+            self.assert_closed_without_reply(json.dumps(message).encode())
+        for frame in (b"not json", b"\xff", b"[" * 100_000):
+            self.assert_closed_without_reply(frame)
+        self.assertEqual(self.server.state.registered, before)
         self.assertEqual(self.server.state.ledger, [])
-        self.assertEqual(founder.ask(self.upload()), ACCEPTED)  # the connection stayed open
+        self.assertIsNone(self.server.state.commitments)
+        self.assertIn("founder upload: received op='register' -> connection closed", self.log_text())
+        for line in self.log.lines:
+            self.assertNotIn("\n", line)
+        self.assertEqual(self.founder_connection().ask(self.upload()), ACCEPTED)
+
+    def test_other_first_frames_go_into_the_handshake(self):
+        for message in ({"op": "register", "X_M": "4"}, {"op": "get-commitments"},
+                        {"op": "Upload-commitments"}, {"op": ["upload-commitments"]},
+                        {"op": 5}, ["upload-commitments"], "upload-commitments"):
+            del self.log.lines[:]
+            founder = self.founder_connection()
+            founder.send(message)
+            self.assertTrue(founder.closed_by_server(), message)
+            self.assertIn("first message is not {cert, X}", self.log_text())
+        self.assertEqual(self.server.state.registered, {})
 
 
-class FounderHandshakeTests(CommitmentTestCase):
+class UploadIgnoresWeakOptionsTests(CommitmentTestCase):
+    def test_upload_connection_is_the_same_under_every_weakness(self):
+        for weak in (None, *sorted(server.SERVER_WEAKNESSES)):
+            self.server.weak = weak
+            self.server.state.commitments = None
+            founder = self.founder_connection()
+            bad = self.upload(key=certificates.generate_private_key())
+            self.assertEqual(founder.ask(bad), REFUSED, weak)
+            self.assertEqual(founder.ask(self.upload()), ACCEPTED, weak)
+            founder.send({"op": "register", "X_M": "4"})
+            self.assertTrue(founder.closed_by_server(), weak)
+        self.assertEqual(self.server.state.registered, {})
+        self.assertNotIn("PLAIN frame", self.log_text())
+
+
+class FounderHasNoCertificateTests(CommitmentTestCase):
     def assert_handshake_refused(self, identity, reason):
         try:
             peer = self.connect(identity)
@@ -254,27 +349,13 @@ class FounderHandshakeTests(CommitmentTestCase):
             self.assertTrue(peer.closed_by_server())
         self.assertIn(reason, self.log_text())
 
-    def test_founder_certificate_signed_by_someone_else_is_refused(self):
-        forger = certificates.generate_private_key()
-        self.assert_handshake_refused(self.founder_identity(signer=forger),
-                                      "founder signature INVALID")
-
-    def test_founder_certificate_for_another_key_is_refused(self):
-        other = certificates.generate_private_key()
-        self.assert_handshake_refused(self.founder_identity(certified=other),
-                                      "is not the founder's own key")
-
-    def test_founder_certificate_without_its_private_key_is_refused(self):
-        identity = self.founder_identity()
-        identity.private_key = certificates.generate_private_key()
-        self.assert_handshake_refused(identity, "member signature INVALID")
-
-    def test_expired_founder_certificate_is_refused(self):
-        identity = self.founder_identity()
-        pem = identity.certificate["public_key"]
-        identity.certificate = certificates.create_certificate(
-            self.founder, "founder", pem, "2000-01-01").to_dict()
-        self.assert_handshake_refused(identity, "EXPIRED")
+    def test_certificate_named_founder_is_refused(self):
+        # Even one the founder signed for its own key.
+        pem = certificates.public_key_to_pem(self.founder.public_key())
+        cert = certificates.create_certificate(self.founder, "founder", pem,
+                                               "2099-12-31").to_dict()
+        identity = member.Identity("founder", self.founder, cert, self.founder.public_key())
+        self.assert_handshake_refused(identity, "does not name a member: name 'founder'")
 
     def test_unknown_names_are_still_refused(self):
         for name in ("Founder", "founder ", "founder1", "admin", "M0"):

@@ -1,11 +1,16 @@
 """Treasury server: signed handshake, encrypted channel, login, signed requests
-(Milestone 1), and the founder's signed commitments (Milestone 2).
+(Milestone 1), and the founder's signed commitments and vault (Milestone 2).
 
     python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce]
 
-One thread per connection. Every connection runs the handshake once and then
-answers encrypted messages until the peer (a member or the founder) hangs up or
-sends something bad.
+One thread per connection. The first frame decides what the connection is:
+
+- A frame whose "op" is an upload op starts a founder upload connection: no
+  handshake, no encryption. The founder has no certificate; each upload is
+  authenticated by the founder's signature on it. Nothing else can be done there.
+- Anything else must start a member's handshake. It runs once, and then the server
+  answers encrypted messages until the member hangs up or sends something bad.
+
 The messages are described in docs/WIRE_PROTOCOL.md.
 """
 import argparse
@@ -43,8 +48,9 @@ SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no
                      NO_ENCRYPTION}
 
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
-FOUNDER_NAME = "founder"
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
+# Signed requests that are answered with stored data: request op -> reply op.
+FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault"}
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
@@ -75,6 +81,12 @@ def wire_short(value) -> str:
     if not isinstance(value, str):
         return type(value).__name__
     return value[:8] if LOWER_HEX.fullmatch(value[:8]) else repr(value[:8])
+
+
+def is_upload(message) -> bool:
+    """True for a message whose op is one of the founder's upload ops."""
+    return (isinstance(message, dict) and isinstance(message.get("op"), str)
+            and message["op"] in UPLOAD_OPS)
 
 
 def signature_ok(public_key, transcript: list, signature_hex) -> bool:
@@ -139,6 +151,7 @@ class ServerState:
         self.last_seq = {}        # name -> last accepted request number
         self.ledger = []          # accepted requests, in order
         self.commitments = None   # {"t", "n", "C", "sig"} as the founder uploaded them
+        self.vault = None         # {"c1", "c2", "file", "sig"} as the founder uploaded them
         self.nonces = NonceBook(weak)
         self.lock = threading.Lock()
 
@@ -159,6 +172,16 @@ class ServerState:
             same = all(self.commitments[key] == upload[key] for key in ("t", "n", "C"))
             return "same" if same else "different"
 
+    def store_vault(self, upload: dict) -> str:
+        """Keep the first upload: "stored", "same" (identical values, nothing
+        changes) or "different" (refused)."""
+        with self.lock:
+            if self.vault is None:
+                self.vault = upload
+                return "stored"
+            same = all(self.vault[key] == upload[key] for key in ("c1", "c2", "file"))
+            return "same" if same else "different"
+
     def accept_request(self, name: str, public_key, request: dict) -> bool:
         """Verify and record one request; check and update of seq are one step."""
         with self.lock:
@@ -171,7 +194,7 @@ class ServerState:
 
 @dataclass
 class Session:
-    """Everything one connection knows about its peer (a member or the founder)."""
+    """Everything one member connection knows about its peer."""
     name: str
     public_key: ec.EllipticCurvePublicKey
     channel: SecureChannel
@@ -237,10 +260,14 @@ class Server:
         conn.settimeout(SOCKET_TIMEOUT_SECONDS)
         with conn:
             try:
-                session = self.handshake(conn)
-                self.log.info("%s: connected%s", session.name,
-                              "" if self.weak == NO_ENCRYPTION else ", secure channel up")
-                self.message_loop(conn, session)
+                first = recv_json(conn)
+                if is_upload(first):
+                    self.upload_loop(conn, first)
+                else:
+                    session = self.handshake(conn, first)
+                    self.log.info("%s: connected%s", session.name,
+                                  "" if self.weak == NO_ENCRYPTION else ", secure channel up")
+                    self.message_loop(conn, session)
             except HandshakeError as exc:
                 self.log.warning("handshake REFUSED from %s: %s", address[1], exc)
             except (ChannelError, ProtocolError, RecursionError, ValueError, OSError) as exc:
@@ -248,27 +275,41 @@ class Server:
                 self.log.warning("connection %s closed: %s", address[1], exc)
         self.log.info("connection %s ended", address[1])
 
+    # --- founder uploads -------------------------------------------------------
+
+    def upload_loop(self, conn: socket.socket, message: dict) -> None:
+        """A founder upload connection: plain JSON frames, uploads only. No --weak
+        option changes it. Any other frame ends the connection without a reply."""
+        self.log.info("founder upload: connected, plain frames, no handshake")
+        while message is not None:
+            if not is_upload(message):
+                self.log.warning("founder upload: received op=%s -> connection closed: "
+                                 "not an upload", op_of(message))
+                return
+            send_json(conn, self.answer_upload(message))
+            message = recv_json(conn)
+
+    def answer_upload(self, message: dict) -> dict:
+        handlers = {"upload-commitments": self.on_upload_commitments,
+                    "upload-vault": self.on_upload_vault}
+        return handlers[message["op"]](message)
+
     # --- handshake -------------------------------------------------------------
 
-    def handshake(self, conn: socket.socket) -> Session:
-        hello = recv_json(conn)
+    def handshake(self, conn: socket.socket, hello) -> Session:
+        """hello is the connection's first frame, already read."""
         if not isinstance(hello, dict) or set(hello) != {"cert", "X"}:
             raise HandshakeError("first message is not {cert, X}: fields %.60r"
                                  % (sorted(map(str, hello)) if isinstance(hello, dict) else hello,))
 
         certificate = hello["cert"]
         name = certificate.get("name") if isinstance(certificate, dict) else None
-        if not isinstance(name, str) or not (name == FOUNDER_NAME or MEMBER_NAME.fullmatch(name)):
+        if not isinstance(name, str) or not MEMBER_NAME.fullmatch(name):
             raise HandshakeError(f"certificate does not name a member: name {name!r:.30}")
         cert_sig = certificate.get("sig")
         accepted, reason = check_certificate(certificate, self.identity.founder_public_key, name)
         if not accepted:
             raise HandshakeError(f"{name}: {reason[:200]!r} sig={short_sig(cert_sig)}")
-        if name == FOUNDER_NAME:
-            certified = serialization.load_pem_public_key(certificate["public_key"].encode())
-            if certified.public_numbers() != self.identity.founder_public_key.public_numbers():
-                raise HandshakeError(f"{name}: certificate public key is not the founder's own "
-                                     f"key sig={short_sig(cert_sig)}")
         self.log.info("%s: certificate OK (group %s) founder sig=%s", name, GROUP, short_sig(cert_sig))
 
         X_hex = hello["X"]
@@ -338,10 +379,6 @@ class Server:
             send_bytes(conn, session.channel.encrypt(payload))
 
     def answer(self, session: Session, message: dict) -> dict:
-        if session.name == FOUNDER_NAME:
-            # The founder may only upload; it never registers, logs in or sends requests.
-            handlers = {"upload-commitments": self.on_upload_commitments}
-            return handlers.get(message["op"], self.on_not_allowed)(session, message)
         handlers = {
             "register": self.on_register,
             "login-interactive": self.on_login_interactive,
@@ -432,59 +469,102 @@ class Server:
         return {"op": "login-result", "ok": ok}
 
     def on_not_allowed(self, session: Session, message: dict) -> dict:
-        """An op this kind of session may not send (or that is not implemented yet)."""
+        """An upload op sent on a member session, which may not upload."""
         self.log.warning("%s: received op=%s -> REFUSED: not allowed for this session",
                          session.name, op_of(message))
-        reply_op = "upload-result" if message["op"] in UPLOAD_OPS else "refused"
-        return {"op": reply_op, "ok": False}
-
-    def upload_refused(self, session: Session, why: str) -> dict:
-        self.log.warning("%s: upload-commitments received -> REJECTED: %s", session.name, why)
         return {"op": "upload-result", "ok": False}
 
-    def on_upload_commitments(self, session: Session, message: dict) -> dict:
+    def upload_refused(self, why: str, op: str = "upload-commitments") -> dict:
+        self.log.warning("founder upload: %s received -> REJECTED: %s", op, why)
+        return {"op": "upload-result", "ok": False}
+
+    def on_upload_commitments(self, message: dict) -> dict:
         """Store the founder's C_0..C_(t-1) after checking shape, signature and elements."""
         t, n, C_hex, sig = (message.get(key) for key in ("t", "n", "C", "sig"))
         # type() and not isinstance(): true and false are not numbers here.
         if type(t) is not int or type(n) is not int or not 1 <= t <= n:
-            return self.upload_refused(session, "need integers 1 <= t <= n, "
-                                                f"got t={t!r:.20} n={n!r:.20}")
+            return self.upload_refused("need integers 1 <= t <= n, "
+                                       f"got t={t!r:.20} n={n!r:.20}")
         if not isinstance(C_hex, list) or len(C_hex) != t:
             count = len(C_hex) if isinstance(C_hex, list) else type(C_hex).__name__
-            return self.upload_refused(session, f"t={t} n={n}: C must be a list of t values, "
-                                                f"got {count}")
+            return self.upload_refused(f"t={t} n={n}: C must be a list of t values, "
+                                       f"got {count}")
         C = [parse_hex(value, ELEMENT_HEX_DIGITS) for value in C_hex]
         for k, value in enumerate(C):
             # One spelling per number, so equal values are equal strings.
             if value is None or format(value, "x") != C_hex[k]:
-                return self.upload_refused(session, f"t={t} n={n}: C_{k}={wire_short(C_hex[k])} "
-                                                    "is not lowercase hex without leading zeros")
+                return self.upload_refused(f"t={t} n={n}: C_{k}={wire_short(C_hex[k])} "
+                                           "is not lowercase hex without leading zeros")
         shown = f"t={t} n={n} C=[{', '.join(short(value) for value in C)}] sig={short_sig(sig)}"
         transcript = ["commitments", GROUP, t, n, C_hex]
         if not (isinstance(sig, str) and LOWER_HEX.fullmatch(sig)
                 and signature_ok(self.identity.founder_public_key, transcript, sig)):
-            return self.upload_refused(session, f"{shown}: founder signature INVALID")
+            return self.upload_refused(f"{shown}: founder signature INVALID")
         for k, value in enumerate(C):
             if not is_valid_element(value):
-                return self.upload_refused(session, f"{shown}: C_{k}={short(value)} "
-                                                    "is not a group element")
+                return self.upload_refused(f"{shown}: C_{k}={short(value)} "
+                                           "is not a group element")
         result = self.state.store_commitments({"t": t, "n": n, "C": C_hex, "sig": sig})
         if result == "different":
-            return self.upload_refused(session, f"{shown}: signature OK, but different "
-                                                "commitments are already stored")
-        self.log.info("%s: upload-commitments received: %s: signature OK, elements OK -> %s",
-                      session.name, shown,
+            return self.upload_refused(f"{shown}: signature OK, but different "
+                                       "commitments are already stored")
+        self.log.info("founder upload: upload-commitments received: %s: "
+                      "signature OK, elements OK -> %s", shown,
+                      "ACCEPTED, stored" if result == "stored"
+                      else "ACCEPTED, same values already stored, nothing changed")
+        return {"op": "upload-result", "ok": True}
+
+    def on_upload_vault(self, message: dict) -> dict:
+        """Store the founder's c_1, c_2 and encrypted file after checking shape,
+        signature and elements."""
+        c1_hex, c2_hex, file_hex, sig = (message.get(key) for key in ("c1", "c2", "file", "sig"))
+
+        def refused(why: str) -> dict:
+            return self.upload_refused(why, "upload-vault")
+
+        values = []
+        for label, text in (("c1", c1_hex), ("c2", c2_hex)):
+            value = parse_hex(text, ELEMENT_HEX_DIGITS)
+            # One spelling per number, so equal values are equal strings.
+            if value is None or format(value, "x") != text:
+                return refused(f"{label}={wire_short(text)} "
+                               "is not lowercase hex without leading zeros")
+            values.append(value)
+        c1, c2 = values
+        shown = f"c1={short(c1)} c2={short(c2)}"
+        if not (isinstance(file_hex, str) and len(file_hex) % 2 == 0
+                and LOWER_HEX.fullmatch(file_hex)):
+            size = (f"{len(file_hex)} characters" if isinstance(file_hex, str)
+                    else type(file_hex).__name__)
+            return refused(f"{shown}: file={wire_short(file_hex)} ({size}) is not lowercase hex "
+                           "of at least one whole byte")
+        file_hash = sha256(bytes.fromhex(file_hex)).hex()
+        shown += (f" file={file_hex[:8]} ({len(file_hex) // 2} bytes) "
+                  f"SHA-256={file_hash[:8]} sig={short_sig(sig)}")
+        transcript = ["vault", GROUP, c1_hex, c2_hex, file_hash]
+        if not (isinstance(sig, str) and LOWER_HEX.fullmatch(sig)
+                and signature_ok(self.identity.founder_public_key, transcript, sig)):
+            return refused(f"{shown}: founder signature INVALID")
+        for label, value in (("c1", c1), ("c2", c2)):
+            if not is_valid_element(value):
+                return refused(f"{shown}: {label}={short(value)} is not a group element")
+        result = self.state.store_vault({"c1": c1_hex, "c2": c2_hex, "file": file_hex,
+                                         "sig": sig})
+        if result == "different":
+            return refused(f"{shown}: signature OK, but a different vault is already stored")
+        self.log.info("founder upload: upload-vault received: %s: signature OK, elements OK -> %s",
+                      shown,
                       "ACCEPTED, stored" if result == "stored"
                       else "ACCEPTED, same values already stored, nothing changed")
         return {"op": "upload-result", "ok": True}
 
     def on_request(self, session: Session, message: dict) -> dict:
         """The message is the request itself: {"op", "seq", "body", "sig"}.
-        get-commitments is such a request; its reply carries the commitments."""
+        get-commitments and get-vault are such requests; their replies carry the
+        stored commitments or vault."""
         request = message
         sig = short_sig(request.get("sig"))
-        wants_commitments = request.get("op") == "get-commitments"
-        refused = {"op": "commitments" if wants_commitments else "request-result", "ok": False}
+        refused = {"op": FETCH_REPLIES.get(request.get("op"), "request-result"), "ok": False}
         if not session.logged_in:
             self.log.warning("%s: request op=%s REJECTED: not logged in, sig=%s",
                              session.name, op_of(message), sig)
@@ -498,8 +578,10 @@ class Server:
                       else "REJECTED (signature or seq check failed)")
         if not ok:
             return refused
-        if wants_commitments:
+        if request["op"] == "get-commitments":
             return self.send_commitments(session)
+        if request["op"] == "get-vault":
+            return self.send_vault(session)
         return {"op": "request-result", "ok": True}
 
     def send_commitments(self, session: Session) -> dict:
@@ -513,6 +595,17 @@ class Server:
                       session.name, stored["t"], stored["n"],
                       ", ".join(value[:8] for value in stored["C"]), short_sig(stored["sig"]))
         return {"op": "commitments", **stored}
+
+    def send_vault(self, session: Session) -> dict:
+        """The reply to an accepted get-vault request."""
+        stored = self.state.vault
+        if stored is None:
+            self.log.warning("%s: get-vault -> nothing sent: nothing uploaded yet", session.name)
+            return {"op": "vault", "ok": False}
+        self.log.info("%s: get-vault received -> sent c1=%s c2=%s file=%s (%d bytes) sig=%s",
+                      session.name, stored["c1"][:8], stored["c2"][:8], stored["file"][:8],
+                      len(stored["file"]) // 2, short_sig(stored["sig"]))
+        return {"op": "vault", **stored}
 
 
 def create_key_pair(directory: Path, log) -> None:
