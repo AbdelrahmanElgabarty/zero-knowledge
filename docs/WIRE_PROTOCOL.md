@@ -153,6 +153,22 @@ It is a signed request, handled like `get-commitments`: same transcript, same
 itself with `founder.pub`. A successful reply has no `ok` field. `seq` is used up
 even when nothing is uploaded yet.
 
+### complaint (logged-in member, signed request)
+
+```
+member -> {"op": "complaint", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "request-result", "ok": true|false}
+```
+
+A member sends it when its share check `g^(s_i) = h_i` fails. It is an ordinary
+signed request: same transcript, same `seq` rule, same replies, and an accepted
+one is added to the ledger. For an accepted complaint the server also logs a
+warning that the share check of that member failed, with `h_i` computed from the
+stored commitments (or that `h_i` is unknown because none are stored) and the
+request signature. The member and its index `i` come from the logged-in session;
+the body is ignored. The server does nothing else: it does not block the member
+or notify anyone.
+
 ### Closing
 
 Any frame the server cannot read (bad JSON, no string `op`, bad counter, bad tag)

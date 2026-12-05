@@ -40,6 +40,7 @@ from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
 from .requests import verify_request
+from .sharing import verification_key
 
 # The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
 # "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
@@ -582,7 +583,22 @@ class Server:
             return self.send_commitments(session)
         if request["op"] == "get-vault":
             return self.send_vault(session)
+        if request["op"] == "complaint":
+            self.log_complaint(session, sig)
         return {"op": "request-result", "ok": True}
+
+    def log_complaint(self, session: Session, sig: str) -> None:
+        """One line for an accepted complaint. The member is the logged-in one;
+        the body is not looked at."""
+        i = int(session.name[1:])  # the name is M<number>, checked in the handshake
+        stored = self.state.commitments
+        if stored is None:
+            h_i = f"h_{i} is unknown because no commitments are stored"
+        else:
+            C = [int(value, 16) for value in stored["C"]]
+            h_i = f"h_{i}={short(verification_key(i, C, P, Q))}"
+        self.log.warning("%s: received a complaint from member %s: the share check of %s failed: "
+                         "%s sig=%s", session.name, session.name, session.name, h_i, sig)
 
     def send_commitments(self, session: Session) -> dict:
         """The reply to an accepted get-commitments request."""
