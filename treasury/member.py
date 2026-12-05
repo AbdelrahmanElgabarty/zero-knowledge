@@ -11,6 +11,7 @@ import json
 import os
 import re
 import socket
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,6 +110,10 @@ def load_identity(name: str, private_key: Path, certificate: Path, founder_pub: 
     )
 
 
+REPLACE_ATTEMPTS = 10
+REPLACE_WAIT_SECONDS = 0.05
+
+
 def _write_private(path: Path, value: dict) -> None:
     """Atomically replace path, readable by the owner only (where supported)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,7 +123,20 @@ def _write_private(path: Path, value: dict) -> None:
         json.dump(value, handle)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    _replace_with_retry(temporary, path)
+
+
+def _replace_with_retry(source: Path, target: Path) -> None:
+    """os.replace, trying again for about half a second: on Windows it fails with
+    PermissionError while another process briefly holds one of the files open."""
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS:
+                raise
+            time.sleep(REPLACE_WAIT_SECONDS)
 
 
 class MemberStore:
