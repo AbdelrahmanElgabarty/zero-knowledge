@@ -1,28 +1,27 @@
 """Founder setup entry point.
 
-Milestone 1: the founder sets everything up once. Fresh start: delete the
-runtime/ folder. Then the server and each member create their own P-256 key
-pair, each in its own terminal (python -m treasury.server --keygen /
-python -m treasury.member --name Mi --keygen). Then ONE founder run creates
-the founder's own key pair and issues every certificate from the public keys
-the programs made:
+Phase 1 (certificates):
+    python -m treasury.founder [--n N]
 
-    python -m treasury.founder
-
-(Milestone 2, shares and vault, is added later.)
+Phase 2 (Milestone 2 vault setup, after the server is running):
+    python -m treasury.founder --vault --t T --n N
 """
 import argparse
 import json
 import os
+import secrets
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import certificates as certs
-from .config import (DEFAULT_CERT_EXPIRES, GROUP, RUNTIME_DIR, member_names,
-                     program_dir, validate_group)
-from .encoding import canonical_json, sha256, short, short_sig
+from .config import (DEFAULT_CERT_EXPIRES, DEFAULT_N, DEFAULT_T, GROUP, Q,
+                     RUNTIME_DIR, member_names, program_dir, validate_group)
+from .encoding import canonical_json, sha256, short, short_sig, to_hex
 from .logging_utils import get_logger
+from .sharing import make_shares
+
+SHARE_FILE = "share.json"
 
 
 def _write(path, data) -> None:
@@ -131,12 +130,43 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
     return True
 
 
+def distribute_shares(t: int, n: int, log) -> list[int]:
+    """Pick random s in Z_q, split into n shares (threshold t), and write each
+    member's private share file runtime/Mi/share.json.
+
+    Returns the polynomial coefficients in memory only (never written to disk
+    or logged) for the commitment step.
+    """
+    if not (1 <= t <= n):
+        raise ValueError(f"require 1 <= t <= n, got t={t}, n={n}")
+    secret = 1 + secrets.randbelow(Q - 1)
+    coefficients, shares = make_shares(secret, t, n, Q)
+    for index, share in enumerate(shares, start=1):
+        name = f"M{index}"
+        folder = program_dir(name)
+        folder.mkdir(parents=True, exist_ok=True)
+        share_path = folder / SHARE_FILE
+        payload = {
+            "group": GROUP,
+            "index": index,
+            "name": name,
+            "share": to_hex(share),
+        }
+        _write(share_path, json.dumps(payload, indent=2))
+        _protect(share_path)
+        log.info("share %d written for %s to %s (private, value not logged)",
+                 index, name, share_path)
+    return coefficients
+
+
 def main():
     parser = argparse.ArgumentParser(description="Treasury founder setup")
-    parser.add_argument("--t", type=int, default=3)
-    parser.add_argument("--n", type=int, default=5)
+    parser.add_argument("--t", type=int, default=DEFAULT_T)
+    parser.add_argument("--n", type=int, default=DEFAULT_N)
     parser.add_argument("--expires", default=DEFAULT_CERT_EXPIRES,
                         help="certificate expiry date, YYYY-MM-DD")
+    parser.add_argument("--vault", action="store_true",
+                        help="Phase 2: generate shares, commitments, and vault")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -145,9 +175,13 @@ def main():
     log.info("setup requested for GROUP %s, threshold t=%d, n=%d", GROUP, args.t, args.n)
 
     founder_key = founder_key_pair(log)
+    if args.vault:
+        distribute_shares(args.t, args.n, log)
+        log.info("TODO (M2-10..M2-12): upload commitments, create vault, erase secrets")
+        return
+
     if not issue_certificates(founder_key, args.n, args.expires, log):
         raise SystemExit(1)
-    log.info("TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets")
 
 
 if __name__ == "__main__":
