@@ -86,5 +86,25 @@ def verify_share(share: int, member_index: int, commitments: list[int],
 
 
 def lagrange_coefficient(i: int, selected_indices: list[int], q: int) -> int:
-    """TODO: coefficient at zero for selected member i; use modular inverses."""
-    raise NotImplementedError
+    """Coefficient at zero for selected member i:
+    lambda_i = product over j in selected_indices, j != i, of j * (j - i)^(-1) mod q."""
+    if q <= 1:
+        raise ValueError("q must be > 1")
+    if not selected_indices:
+        raise ValueError("selected_indices must not be empty")
+    for idx in selected_indices:
+        if isinstance(idx, bool) or not isinstance(idx, int) or idx <= 0:
+            raise ValueError("member indices must be positive integers")
+    if len(set(selected_indices)) != len(selected_indices):
+        raise ValueError("selected_indices must not contain duplicates")
+    if i not in selected_indices:
+        raise ValueError("i must be one of the selected indices")
+    numerator = 1
+    denominator = 1
+    for j in selected_indices:
+        if j == i:
+            continue
+        numerator = numerator * j % q
+        denominator = denominator * (j - i) % q
+    return numerator * pow(denominator, -1, q) % q
+ 
