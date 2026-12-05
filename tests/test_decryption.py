@@ -49,6 +49,14 @@ class TestMakeDecShare(unittest.TestCase):
         sh = dec.make_dec_share(3, self.shares[3], self.c1, self.h_i[3], d=bad)
         self.assertEqual(int(sh["d"], 16), bad)
 
+    def test_bad_c1_is_refused_before_the_share_is_used(self):
+        for bad in (0, 1, p - 1, p):
+            with self.assertRaises(ValueError, msg=f"c1={bad}"):
+                dec.make_dec_share(1, self.shares[1], bad, self.h_i[1])
+
+    def test_valid_c1_is_still_accepted(self):
+        self.assertIn("d", dec.make_dec_share(1, self.shares[1], self.c1, self.h_i[1]))
+
     def test_proofs_are_fresh(self):
         a = dec.make_dec_share(1, self.shares[1], self.c1, self.h_i[1])
         b = dec.make_dec_share(1, self.shares[1], self.c1, self.h_i[1])
