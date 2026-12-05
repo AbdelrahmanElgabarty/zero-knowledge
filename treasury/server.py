@@ -45,7 +45,6 @@ SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 FOUNDER_NAME = "founder"
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
-MAX_MEMBERS = 1000      # largest n accepted in an upload; t <= n bounds the list too
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
@@ -349,7 +348,6 @@ class Server:
             "login-proof": self.on_login_proof,
             "login-noninteractive-start": self.on_nonce_start,
             "login-noninteractive-proof": self.on_nonce_proof,
-            "get-commitments": self.on_get_commitments,
             "upload-commitments": self.on_not_allowed,
             "upload-vault": self.on_not_allowed,
         }
@@ -448,8 +446,8 @@ class Server:
         """Store the founder's C_0..C_(t-1) after checking shape, signature and elements."""
         t, n, C_hex, sig = (message.get(key) for key in ("t", "n", "C", "sig"))
         # type() and not isinstance(): true and false are not numbers here.
-        if type(t) is not int or type(n) is not int or not 1 <= t <= n <= MAX_MEMBERS:
-            return self.upload_refused(session, f"need integers 1 <= t <= n <= {MAX_MEMBERS}, "
+        if type(t) is not int or type(n) is not int or not 1 <= t <= n:
+            return self.upload_refused(session, "need integers 1 <= t <= n, "
                                                 f"got t={t!r:.20} n={n!r:.20}")
         if not isinstance(C_hex, list) or len(C_hex) != t:
             count = len(C_hex) if isinstance(C_hex, list) else type(C_hex).__name__
@@ -480,24 +478,17 @@ class Server:
                       else "ACCEPTED, same values already stored, nothing changed")
         return {"op": "upload-result", "ok": True}
 
-    def on_get_commitments(self, session: Session, message: dict) -> dict:
-        stored = self.state.commitments
-        if not session.logged_in or stored is None:
-            self.log.warning("%s: get-commitments received -> REFUSED: %s", session.name,
-                             "not logged in" if not session.logged_in else "nothing uploaded yet")
-            return {"op": "commitments", "ok": False}
-        self.log.info("%s: get-commitments received -> sent t=%d n=%d C=[%s] sig=%s",
-                      session.name, stored["t"], stored["n"],
-                      ", ".join(value[:8] for value in stored["C"]), short_sig(stored["sig"]))
-        return {"op": "commitments", **stored}
-
     def on_request(self, session: Session, message: dict) -> dict:
-        """The message is the request itself: {"op", "seq", "body", "sig"}."""
+        """The message is the request itself: {"op", "seq", "body", "sig"}.
+        get-commitments is such a request; its reply carries the commitments."""
         request = message
         sig = short_sig(request.get("sig"))
+        wants_commitments = request.get("op") == "get-commitments"
+        refused = {"op": "commitments" if wants_commitments else "request-result", "ok": False}
         if not session.logged_in:
-            self.log.warning("%s: request REJECTED: not logged in, sig=%s", session.name, sig)
-            return {"op": "request-result", "ok": False}
+            self.log.warning("%s: request op=%s REJECTED: not logged in, sig=%s",
+                             session.name, op_of(message), sig)
+            return refused
         ok = self.state.accept_request(session.name, session.public_key, request)
         seq = request.get("seq")
         body = request.get("body")
@@ -505,7 +496,23 @@ class Server:
                       repr(seq), op_of(request), body, sig,
                       "signature OK, ACCEPTED, added to ledger" if ok
                       else "REJECTED (signature or seq check failed)")
-        return {"op": "request-result", "ok": ok}
+        if not ok:
+            return refused
+        if wants_commitments:
+            return self.send_commitments(session)
+        return {"op": "request-result", "ok": True}
+
+    def send_commitments(self, session: Session) -> dict:
+        """The reply to an accepted get-commitments request."""
+        stored = self.state.commitments
+        if stored is None:
+            self.log.warning("%s: get-commitments -> nothing sent: nothing uploaded yet",
+                             session.name)
+            return {"op": "commitments", "ok": False}
+        self.log.info("%s: get-commitments received -> sent t=%d n=%d C=[%s] sig=%s",
+                      session.name, stored["t"], stored["n"],
+                      ", ".join(value[:8] for value in stored["C"]), short_sig(stored["sig"]))
+        return {"op": "commitments", **stored}
 
 
 def create_key_pair(directory: Path, log) -> None:

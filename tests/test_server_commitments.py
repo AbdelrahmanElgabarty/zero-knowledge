@@ -9,7 +9,7 @@ from treasury import certificates, framing, member
 from treasury.config import G, GROUP, P, Q
 from treasury.encoding import canonical_json, short_sig, to_hex
 from treasury.login import register_login_secret
-from treasury.server import MAX_MEMBERS
+from treasury.requests import sign_request
 from treasury.sharing import make_commitments, make_shares
 
 from tests.test_server import ServerTestCase, issue
@@ -25,6 +25,11 @@ def new_commitments(t=3, n=5):
 
 
 class CommitmentTestCase(ServerTestCase):
+    def fetch(self, peer, seq=1):
+        """Send get-commitments as the signed request it is."""
+        return peer.ask(sign_request(peer.identity.private_key, GROUP, peer.identity.name,
+                                     seq, "get-commitments", {}))
+
     def founder_identity(self, signer=None, certified=None):
         """A certificate named founder. By default it is the real one: issued by
         the founder to itself."""
@@ -52,7 +57,7 @@ class UploadAndServeTests(CommitmentTestCase):
     def test_good_upload_is_stored_and_served(self):
         message = self.upload()
         self.assertEqual(self.connect(self.founder_identity()).ask(message), ACCEPTED)
-        reply = self.logged_in_member().ask({"op": "get-commitments"})
+        reply = self.fetch(self.logged_in_member())
         self.assertEqual(reply, {"op": "commitments", "t": 3, "n": 5,
                                  "C": message["C"], "sig": message["sig"]})
         # A member can verify the founder's signature itself.
@@ -71,26 +76,39 @@ class UploadAndServeTests(CommitmentTestCase):
         x_M, X_M = register_login_secret("M1", P, Q, G)
         peer.register(X_M)
         self.assertTrue(peer.ask(peer.nonce_proof("M1", x_M, X_M))["ok"])
-        self.assertEqual(peer.ask({"op": "get-commitments"})["t"], 3)
+        self.assertEqual(self.fetch(peer)["t"], 3)
 
     def test_other_thresholds(self):
-        for t, n in ((1, 1), (2, 4), (4, 5), (5, 5)):
+        for t, n in ((1, 1), (2, 4), (4, 5), (5, 5), (3, 5000)):
             self.server.state.commitments = None
             founder = self.connect(self.founder_identity())
             self.assertEqual(founder.ask(self.upload(t=t, n=n)), ACCEPTED, (t, n))
             self.assertEqual(len(self.server.state.commitments["C"]), t)
 
     def test_get_before_any_upload(self):
-        self.assertEqual(self.logged_in_member().ask({"op": "get-commitments"}), NOTHING)
+        self.assertEqual(self.fetch(self.logged_in_member()), NOTHING)
         self.assertIn("nothing uploaded yet", self.log_text())
 
     def test_get_without_login_is_refused(self):
         self.connect(self.founder_identity()).ask(self.upload())
         peer = self.connect(self.identity())
-        self.assertEqual(peer.ask({"op": "get-commitments"}), NOTHING)
+        self.assertEqual(self.fetch(peer), NOTHING)
         peer.register(register_login_secret("M1", P, Q, G)[1])  # registered is not logged in
-        self.assertEqual(peer.ask({"op": "get-commitments"}), NOTHING)
+        self.assertEqual(self.fetch(peer, 2), NOTHING)
         self.assertIn("not logged in", self.log_text())
+        self.assertEqual(self.server.state.ledger, [])
+
+    def test_get_commitments_must_be_a_signed_request(self):
+        self.connect(self.founder_identity()).ask(self.upload())
+        peer = self.logged_in_member()
+        self.assertEqual(peer.ask({"op": "get-commitments"}), NOTHING)  # unsigned
+        forged = sign_request(certificates.generate_private_key(), GROUP, "M1", 1,
+                              "get-commitments", {})
+        self.assertEqual(peer.ask(forged), NOTHING)
+        self.assertEqual(self.server.state.ledger, [])
+        self.assertEqual(self.fetch(peer, 1)["t"], 3)
+        self.assertEqual(self.fetch(peer, 1), NOTHING)  # replayed seq
+        self.assertEqual([r["op"] for r in self.server.state.ledger], ["get-commitments"])
 
     def test_second_upload_with_different_values_is_rejected(self):
         founder = self.connect(self.founder_identity())
@@ -165,8 +183,8 @@ class BadUploadTests(CommitmentTestCase):
 
     def test_bad_t_and_n(self):
         C = new_commitments()
-        for t, n in ((0, 5), (-1, 5), (6, 5), (3, 2), (3, MAX_MEMBERS + 1), (3, 10 ** 1000),
-                     (10 ** 1000, 10 ** 1000), (True, 5), (3, True), ("3", 5), (3.0, 5),
+        for t, n in ((0, 5), (-1, 5), (6, 5), (3, 2),
+                     (True, 5), (3, True), ("3", 5), (3.0, 5),
                      (3, 5.0), (None, 5), (3, None), ([3], 5)):
             message = self.upload(C=C)
             message.update(t=t, n=n)

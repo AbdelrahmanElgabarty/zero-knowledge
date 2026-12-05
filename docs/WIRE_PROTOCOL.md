@@ -116,7 +116,7 @@ There is no envelope: the encrypted message is the request itself, e.g.
 `{"op": "spend", "seq": 1, "body": {"amount": 50, "reason": "pizza"}, "sig": "<hex>"}`.
 The server treats any `op` that is not a control op (`register`, `login-interactive`,
 `login-proof`, `login-noninteractive-start`, `login-noninteractive-proof`, and the
-Milestone 2 ops `upload-commitments`, `upload-vault`, `get-commitments`) as a request.
+Milestone 2 upload ops `upload-commitments`, `upload-vault`) as a request.
 A message with one of these names is never a request. The five Milestone 1 names are
 also listed in `treasury/requests.py` `CONTROL_OPS`, and `send_request` refuses them.
 A request with an unknown `op` is not an error frame: it gets the same checks and
@@ -148,8 +148,7 @@ hex without `0x` and without leading zeros (`format(C_k, "x")`).
 The server stores the upload only if all of these hold; otherwise `ok: false`,
 nothing changes and the reason is logged:
 
-- `t` and `n` are integers with `1 <= t <= n <= 1000` (1000 is the server's
-  upper limit, `MAX_MEMBERS`);
+- `t` and `n` are integers with `1 <= t <= n`;
 - `C` is a list of exactly `t` hex strings;
 - `sig` verifies with the founder's public key;
 - every `C_k` is a valid group element (`1 < C_k < p`, `C_k^q mod p == 1`).
@@ -159,20 +158,20 @@ a different `t`, `n` or `C` gets `ok: false` and is logged. A later valid upload
 with the same `t`, `n` and `C` gets `ok: true` (so the founder may repeat an
 upload whose reply was lost); the stored copy, including the first `sig`, is kept.
 
-### get-commitments (logged-in member)
+### get-commitments (logged-in member, signed request)
 
 ```
-member -> {"op": "get-commitments"}
+member -> {"op": "get-commitments", "seq": <int>, "body": {}, "sig": "<hex>"}
 server -> {"op": "commitments", "t": <int>, "n": <int>, "C": ["<hex>", ...], "sig": "<hex>"}
-server -> {"op": "commitments", "ok": false}      (not logged in, or nothing uploaded yet)
+server -> {"op": "commitments", "ok": false}      (request refused, or nothing uploaded yet)
 ```
 
-The member must have logged in on this connection (section 2, either login). It
-is a plain message on the secure channel, not a signed request: it has no `seq`
-and is not added to the ledger. `t`, `n`, `C` and `sig` are exactly as uploaded,
-so each member verifies the founder's signature itself with `founder.pub` over
-`["commitments", GROUP, t, n, C]`. A successful reply has no `ok` field. A member
-that gets `ok: false` after logging in asks again after the founder has uploaded.
+It is a signed request like any other after login (Milestone 1, "Signed requests";
+Milestone 2 uses them for every message): same transcript, same `seq` rule, and an
+accepted one is added to the ledger. Only the reply differs. `t`, `n`, `C` and
+`sig` are exactly as uploaded, so each member verifies the founder's signature
+itself with `founder.pub` over `["commitments", GROUP, t, n, C]`. A successful
+reply has no `ok` field. `seq` is used up even when nothing is uploaded yet.
 
 ### Closing
 
