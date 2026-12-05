@@ -7,7 +7,7 @@ import secrets
 
 # >>> If the starter keeps these elsewhere, edit ONLY these two import lines. <<<
 from treasury.config import g, p, q
-from treasury.encoding import H
+from treasury.encoding import H, is_valid_element
 
 
 def _hx(n: int) -> str:
@@ -24,7 +24,11 @@ def _unhex(s) -> int:
 def make_dec_share(i: int, s_i: int, c1: int, h_i: int, d: int = None) -> dict:
     """Member i: d_i = c1^s_i, plus a proof that the SAME s_i is behind h_i = g^s_i and d_i.
     Proof: random w, T1 = g^w, T2 = c1^w, e = H("dec", i, c1, h_i, d_i, T1, T2), z = w + e*s_i mod q.
-    `d` is only for attack A5: a cheater passes a wrong d (e.g. d_true*g); the proof then fails."""
+    `d` is only for attack A5: a cheater passes a wrong d (e.g. d_true*g); the proof then fails.
+    Raises ValueError if c1 (received from the server) is not a group element: with c1 = p-1 (order 2)
+    d would leak the parity of s_i."""
+    if not is_valid_element(c1):          # Overview: accept u only if 1 < u < p and u^q mod p = 1
+        raise ValueError("c1 is not a valid group element (need 1 < c1 < p and c1^q = 1 mod p)")
     if d is None:
         d = pow(c1, s_i, p)
     w = secrets.randbelow(q - 1) + 1
