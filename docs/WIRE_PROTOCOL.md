@@ -4,6 +4,10 @@ Everything here is what the clients (`treasury/member.py`, and in Milestone 2 th
 founder) send and what `treasury/server.py` answers. The server listens on
 `127.0.0.1:5050`.
 
+The first frame of a connection decides what it is. If it is an object whose
+`"op"` is `upload-commitments` or `upload-vault`, it is a founder upload
+connection (section 3). Otherwise it is a member's handshake (section 1).
+
 ## Conventions
 
 - **Framing.** Every message on the socket is a 4-byte big-endian length followed
@@ -33,26 +37,14 @@ signed by the founder over the other four fields.
 
 - Step 2 `sig` is the server's signature over `["hs-server", GROUP, name, X, Y]`.
 - Step 3 `sig` is the member's signature over `["hs-member", GROUP, name, X, Y]`.
-- `name` is the name in the client's certificate: a member (`M1`, `M2`, ...) or
-  `founder`.
+- `name` is the name in the client's certificate: a member (`M1`, `M2`, ...).
 
 The server refuses (closes the connection, no reply) if the member certificate
 has a bad founder signature, the wrong group, an expired date, or a name that is
-neither `M<number>` nor `founder`, or if a `founder` certificate holds a
-`public_key` other than the founder's own (`founder.pub`), or if `X` is not a
-P-256 point, or if the step 3 signature is wrong. The member refuses if the server certificate (name `server`) or the
+not `M<number>` (a certificate named `founder` is refused like any other), or if
+`X` is not a P-256 point, or if the step 3 signature is wrong. The member refuses if the server certificate (name `server`) or the
 step 2 signature is bad. Each side's ephemeral private key is erased after the
 shared secret is derived.
-
-**The founder's connection (Milestone 2).** The founder issues a certificate
-named `founder` to itself: same fields and signature as every other certificate,
-`public_key` is the founder's own public key. It then runs the same handshake and
-uses the same encrypted frames as a member. A founder session may only send
-`upload-commitments` and `upload-vault`. The founder does not register or
-log in and cannot send signed requests: any other op gets
-`{"op": "refused", "ok": false}` and the connection stays open. A member
-session that sends `upload-commitments` or `upload-vault` gets
-`{"op": "upload-result", "ok": false}`.
 
 **Keys.** `ECDH(y, X)` then HKDF-SHA256, no salt,
 `info = "ICS505|" + GROUP + "|channel|" + SHA256(canonical(["hs", GROUP, name, X, Y]))`,
@@ -116,6 +108,8 @@ There is no envelope: the encrypted message is the request itself, e.g.
 The server treats any `op` that is not a control op (`register`, `login-interactive`,
 `login-proof`, `login-noninteractive-start`, `login-noninteractive-proof`, and the
 Milestone 2 upload ops `upload-commitments`, `upload-vault`) as a request.
+A member session that sends `upload-commitments` or `upload-vault` gets
+`{"op": "upload-result", "ok": false}`.
 A message with one of these names is never a request. The five Milestone 1 names are
 also listed in `treasury/requests.py` `CONTROL_OPS`, and `send_request` refuses them.
 A request with an unknown `op` is not an error frame: it gets the same checks and
@@ -130,7 +124,57 @@ only if the member logged in on this connection, the signature is valid, and
 `seq` is greater than the last accepted `seq` for that member. Accepted requests
 are appended to the ledger.
 
-### upload-commitments (founder session only)
+### get-commitments (logged-in member, signed request)
+
+```
+member -> {"op": "get-commitments", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "commitments", "t": <int>, "n": <int>, "C": ["<hex>", ...], "sig": "<hex>"}
+server -> {"op": "commitments", "ok": false}      (request refused, or nothing uploaded yet)
+```
+
+It is a signed request like any other after login (Milestone 1, "Signed requests";
+Milestone 2 uses them for every message): same transcript, same `seq` rule, and an
+accepted one is added to the ledger. Only the reply differs. `t`, `n`, `C` and
+`sig` are exactly as uploaded, so each member verifies the founder's signature
+itself with `founder.pub` over `["commitments", GROUP, t, n, C]`. A successful
+reply has no `ok` field. `seq` is used up even when nothing is uploaded yet.
+
+### get-vault (logged-in member, signed request)
+
+```
+member -> {"op": "get-vault", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "vault", "c1": "<hex>", "c2": "<hex>", "file": "<hex>", "sig": "<hex>"}
+server -> {"op": "vault", "ok": false}      (request refused, or nothing uploaded yet)
+```
+
+It is a signed request, handled like `get-commitments`: same transcript, same
+`seq` rule, and an accepted one is added to the ledger. `c1`, `c2`, `file` and
+`sig` are exactly as uploaded, so a member can verify the founder's signature
+itself with `founder.pub`. A successful reply has no `ok` field. `seq` is used up
+even when nothing is uploaded yet.
+
+### Closing
+
+Any frame the server cannot read (bad JSON, no string `op`, bad counter, bad tag)
+closes the connection without a reply. A member that is not accepted (login or
+request) gets `ok: false` and the connection stays open.
+
+## 3. Founder upload connection (Milestone 2, plain JSON frames)
+
+The founder has no certificate, runs no handshake and does not register or log
+in. It opens a connection and sends an upload as its first frame, a plain JSON
+frame (`send_json`). The uploaded values are public; the founder's signature on
+each upload, checked with `founder.pub`, protects them against change.
+
+- Every upload gets one plain JSON reply. The connection stays open and may send
+  further uploads, also after a rejected one.
+- Any later frame that is not an object with a string `op` equal to
+  `upload-commitments` or `upload-vault` closes the connection without a reply.
+  Registration, login, signed requests, `get-commitments` and `get-vault` are not
+  possible here, and nothing from this connection reaches the ledger or the registrations.
+- No `--weak` flag changes this connection.
+
+### upload-commitments
 
 ```
 founder -> {"op": "upload-commitments", "t": <int>, "n": <int>,
@@ -157,22 +201,7 @@ a different `t`, `n` or `C` gets `ok: false` and is logged. A later valid upload
 with the same `t`, `n` and `C` gets `ok: true` (so the founder may repeat an
 upload whose reply was lost); the stored copy, including the first `sig`, is kept.
 
-### get-commitments (logged-in member, signed request)
-
-```
-member -> {"op": "get-commitments", "seq": <int>, "body": {}, "sig": "<hex>"}
-server -> {"op": "commitments", "t": <int>, "n": <int>, "C": ["<hex>", ...], "sig": "<hex>"}
-server -> {"op": "commitments", "ok": false}      (request refused, or nothing uploaded yet)
-```
-
-It is a signed request like any other after login (Milestone 1, "Signed requests";
-Milestone 2 uses them for every message): same transcript, same `seq` rule, and an
-accepted one is added to the ledger. Only the reply differs. `t`, `n`, `C` and
-`sig` are exactly as uploaded, so each member verifies the founder's signature
-itself with `founder.pub` over `["commitments", GROUP, t, n, C]`. A successful
-reply has no `ok` field. `seq` is used up even when nothing is uploaded yet.
-
-### upload-vault (founder session only)
+### upload-vault
 
 ```
 founder -> {"op": "upload-vault", "c1": "<hex c_1>", "c2": "<hex c_2>",
@@ -203,27 +232,7 @@ different `c1`, `c2` or `file` gets `ok: false` and is logged. A later valid
 upload with the same `c1`, `c2` and `file` gets `ok: true`; the stored copy,
 including the first `sig`, is kept.
 
-### get-vault (logged-in member, signed request)
-
-```
-member -> {"op": "get-vault", "seq": <int>, "body": {}, "sig": "<hex>"}
-server -> {"op": "vault", "c1": "<hex>", "c2": "<hex>", "file": "<hex>", "sig": "<hex>"}
-server -> {"op": "vault", "ok": false}      (request refused, or nothing uploaded yet)
-```
-
-It is a signed request, handled like `get-commitments`: same transcript, same
-`seq` rule, and an accepted one is added to the ledger. `c1`, `c2`, `file` and
-`sig` are exactly as uploaded, so a member can verify the founder's signature
-itself with `founder.pub`. A successful reply has no `ok` field. `seq` is used up
-even when nothing is uploaded yet.
-
-### Closing
-
-Any frame the server cannot read (bad JSON, no string `op`, bad counter, bad tag)
-closes the connection without a reply. A member that is not accepted (login or
-request) gets `ok: false` and the connection stays open.
-
-## 3. `--weak` flags the server honors
+## 4. `--weak` flags the server honors
 
 | Flag | Server behavior |
 |------|-----------------|
@@ -241,6 +250,7 @@ each add it themselves. It is for capture 1 (`1_plain`).
 ### Plain mode (`--weak no-encryption`)
 
 Run it on both programs (`server --weak no-encryption`, `member --weak no-encryption`).
+Founder upload connections (section 3) are plain in every mode.
 The handshake in section 1 is unchanged and still signed. After it, no session
 keys are used: every message of section 2 travels as a plain JSON frame
 (4-byte length plus JSON, as in `send_json`), so `R`, `z`, `X_M` and the signed

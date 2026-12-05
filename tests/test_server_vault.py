@@ -36,8 +36,6 @@ class VaultTestCase(CommitmentTestCase):
         return peer.ask(sign_request(peer.identity.private_key, GROUP, peer.identity.name,
                                      seq, "get-vault", {}))
 
-    def founder_peer(self):
-        return self.connect(self.founder_identity())
 
 
 def served(upload):
@@ -48,7 +46,7 @@ class StoreAndServeTests(VaultTestCase):
     def test_store_then_read_returns_the_same_three_items(self):
         data = secrets.token_bytes(500)
         message = self.vault(data=data)
-        self.assertEqual(self.founder_peer().ask(message), ACCEPTED)
+        self.assertEqual(self.founder_connection().ask(message), ACCEPTED)
         reply = self.get(self.logged_in_member())
         self.assertEqual(reply, served(message))
         self.assertEqual(bytes.fromhex(reply["file"]), data)
@@ -63,7 +61,7 @@ class StoreAndServeTests(VaultTestCase):
         self.assertEqual([r["op"] for r in self.server.state.ledger], ["get-vault"])
         items = f"c1={message['c1'][:8]} c2={message['c2'][:8]} file={message['file'][:8]}"
         text = self.log_text()
-        self.assertIn(f"founder: upload-vault received: {items} (500 bytes) "
+        self.assertIn(f"founder upload: upload-vault received: {items} (500 bytes) "
                       f"SHA-256={sha256(data).hex()[:8]} sig={short_sig(message['sig'])}", text)
         self.assertIn(f"M1: get-vault received -> sent {items} (500 bytes) "
                       f"sig={short_sig(message['sig'])}", text)
@@ -73,7 +71,7 @@ class StoreAndServeTests(VaultTestCase):
 
     def test_every_logged_in_member_can_read_after_either_login(self):
         message = self.vault()
-        self.founder_peer().ask(message)
+        self.founder_connection().ask(message)
         self.assertEqual(self.get(self.logged_in_member("M2")), served(message))
         peer = self.connect(self.identity("M3"))
         x_M, X_M = register_login_secret("M3", P, Q, G)
@@ -86,12 +84,12 @@ class StoreAndServeTests(VaultTestCase):
         self.assertEqual(self.get(peer, 1), NOTHING)
         self.assertIn("get-vault -> nothing sent: nothing uploaded yet", self.log_text())
         message = self.vault()
-        self.founder_peer().ask(message)
+        self.founder_connection().ask(message)
         self.assertEqual(self.get(peer, 1), NOTHING)
         self.assertEqual(self.get(peer, 2), served(message))
 
     def test_commitments_and_vault_are_kept_separately(self):
-        founder = self.founder_peer()
+        founder = self.founder_connection()
         commitments, message = self.upload(), self.vault()
         self.assertEqual(founder.ask(commitments), ACCEPTED)
         self.assertEqual(founder.ask(message), ACCEPTED)
@@ -103,13 +101,13 @@ class StoreAndServeTests(VaultTestCase):
         # Hex doubles the file; 1500 bytes are left for the other fields.
         message = self.vault(data=secrets.token_bytes((MAX_FRAME_BYTES - 1500) // 2))
         self.assertLess(len(json.dumps(message)) + 28, MAX_FRAME_BYTES)  # nonce and tag
-        self.assertEqual(self.founder_peer().ask(message), ACCEPTED)
+        self.assertEqual(self.founder_connection().ask(message), ACCEPTED)
         self.assertEqual(self.get(self.logged_in_member()), served(message))
 
 
 class SecondUploadTests(VaultTestCase):
     def test_different_values_are_rejected(self):
-        founder = self.founder_peer()
+        founder = self.founder_connection()
         data = b"first file"
         first = self.vault(data=data)
         self.assertEqual(founder.ask(first), ACCEPTED)
@@ -118,12 +116,12 @@ class SecondUploadTests(VaultTestCase):
                        self.vault(c1=first["c1"], data=data),
                        self.vault(c1=first["c1"], c2=first["c2"], data=b"other file")):
             self.assertEqual(founder.ask(second), REFUSED)
-        self.assertEqual(self.founder_peer().ask(self.vault()), REFUSED)  # new connection
+        self.assertEqual(self.founder_connection().ask(self.vault()), REFUSED)  # new connection
         self.assertEqual(self.get(self.logged_in_member()), served(first))
         self.assertIn("a different vault is already stored", self.log_text())
 
     def test_identical_upload_again_changes_nothing(self):
-        founder = self.founder_peer()
+        founder = self.founder_connection()
         first = self.vault(data=b"file")
         again = self.vault(c1=first["c1"], c2=first["c2"], data=b"file")  # new signature
         self.assertEqual(founder.ask(first), ACCEPTED)
@@ -135,13 +133,13 @@ class SecondUploadTests(VaultTestCase):
 class BadUploadTests(VaultTestCase):
     def setUp(self):
         super().setUp()
-        self.peer = self.founder_peer()
+        self.peer = self.founder_connection()
 
     def assert_refused(self, message, reason):
         del self.log.lines[:]
         self.assertEqual(self.peer.ask(message), REFUSED, reason)
         self.assertIsNone(self.server.state.vault)
-        self.assertIn("founder: upload-vault received -> REJECTED", self.log_text())
+        self.assertIn("founder upload: upload-vault received -> REJECTED", self.log_text())
         self.assertIn(reason, self.log_text())
 
     def test_changed_item_is_rejected(self):
@@ -213,16 +211,20 @@ class BadUploadTests(VaultTestCase):
         for text in ('{"op":"upload-vault","file":' + too_deep + "}",
                      '{"op":"upload-vault","c1":' + "9" * 10_000 + "}",
                      "not json", '["upload-vault"]', '{"op":5}'):
-            peer = self.founder_peer()
-            framing.send_bytes(peer.sock, peer.channel.encrypt(text.encode()))
-            # Either the server closes the connection or it refuses the upload.
-            try:
-                reply = peer.receive()
-            except OSError:
-                reply = None
-            self.assertIn(reply, (None, REFUSED), text[:40])
+            # As the first frame of a connection, and after an upload on it.
+            for upload_first in (False, True):
+                peer = self.founder_connection()
+                if upload_first:
+                    self.assertEqual(peer.ask({"op": "upload-vault"}), REFUSED)
+                framing.send_bytes(peer.sock, text.encode())
+                # Either the server closes the connection or it refuses the upload.
+                try:
+                    reply = peer.receive()
+                except ConnectionError:
+                    reply = None
+                self.assertIn(reply, (None, REFUSED), text[:40])
         self.assertIsNone(self.server.state.vault)
-        self.assertEqual(self.founder_peer().ask(self.vault()), ACCEPTED)
+        self.assertEqual(self.founder_connection().ask(self.vault()), ACCEPTED)
 
 
 class WhoMaySendWhatTests(VaultTestCase):
@@ -234,7 +236,7 @@ class WhoMaySendWhatTests(VaultTestCase):
         self.assertIn("M1: received op='upload-vault' -> REFUSED", self.log_text())
 
     def test_get_without_login_is_refused(self):
-        self.founder_peer().ask(self.vault())
+        self.founder_connection().ask(self.vault())
         peer = self.connect(self.identity())
         self.assertEqual(self.get(peer), NOTHING)
         peer.register(register_login_secret("M1", P, Q, G)[1])  # registered is not logged in
@@ -244,7 +246,7 @@ class WhoMaySendWhatTests(VaultTestCase):
 
     def test_get_vault_must_be_a_signed_request(self):
         message = self.vault()
-        self.founder_peer().ask(message)
+        self.founder_connection().ask(message)
         peer = self.logged_in_member()
         self.assertEqual(peer.ask({"op": "get-vault"}), NOTHING)  # unsigned
         forged = sign_request(certificates.generate_private_key(), GROUP, "M1", 1,
@@ -263,12 +265,13 @@ class WhoMaySendWhatTests(VaultTestCase):
         self.assertEqual(self.get(peer, 1), NOTHING)  # replayed seq
         self.assertEqual([r["op"] for r in self.server.state.ledger], ["get-vault"])
 
-    def test_founder_cannot_get_the_vault(self):
-        founder = self.founder_peer()
-        founder.ask(self.vault())
-        refused = {"op": "refused", "ok": False}
-        self.assertEqual(founder.ask({"op": "get-vault"}), refused)
-        self.assertEqual(self.get(founder), refused)
+    def test_founder_connection_cannot_get_the_vault(self):
+        signed = sign_request(self.founder, GROUP, "founder", 1, "get-vault", {})
+        for message in ({"op": "get-vault"}, signed):
+            founder = self.founder_connection()
+            self.assertEqual(founder.ask(self.vault(c1="4", c2="4", data=b"f")), ACCEPTED)
+            founder.send(message)
+            self.assertTrue(founder.closed_by_server())
         self.assertEqual(self.server.state.ledger, [])
 
 
