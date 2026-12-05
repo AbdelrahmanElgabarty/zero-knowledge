@@ -1,5 +1,6 @@
 """Treasury server: signed handshake, encrypted channel, login, signed requests
-(Milestone 1), and the founder's signed commitments and vault (Milestone 2).
+(Milestone 1), the founder's signed commitments and vault, and the members'
+requests to open the vault with their decryption shares (Milestone 2).
 
     python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce]
 
@@ -19,7 +20,7 @@ import re
 import secrets
 import socket
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -52,6 +53,7 @@ MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
 # Signed requests that are answered with stored data: request op -> reply op.
 FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault"}
+SHARE_KEYS = ("d", "T1", "T2", "z")   # the body of a decryption-share request
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
@@ -144,6 +146,25 @@ class NonceBook:
             return False
 
 
+@dataclass(frozen=True)
+class DecryptionShare:
+    """One member's answer in an opening. Its proof is NOT checked when it is stored."""
+    i: int      # the member index, from the logged-in session name
+    d: int      # d_i = c_1^(s_i) mod p
+    T1: int
+    T2: int
+    z: int
+
+
+@dataclass
+class Opening:
+    """A request to open the vault and the shares collected for it. c_1 is the stored
+    vault's "c1"; h_i comes from the stored commitments."""
+    requester: str
+    request: dict                                 # the accepted "open" request
+    shares: dict = field(default_factory=dict)    # i -> DecryptionShare
+
+
 class ServerState:
     """What the server remembers between connections (in memory only)."""
 
@@ -153,6 +174,7 @@ class ServerState:
         self.ledger = []          # accepted requests, in order
         self.commitments = None   # {"t", "n", "C", "sig"} as the founder uploaded them
         self.vault = None         # {"c1", "c2", "file", "sig"} as the founder uploaded them
+        self.opening = None       # the current Opening; read it with current_opening()
         self.nonces = NonceBook(weak)
         self.lock = threading.Lock()
 
@@ -182,6 +204,29 @@ class ServerState:
                 return "stored"
             same = all(self.vault[key] == upload[key] for key in ("c1", "c2", "file"))
             return "same" if same else "different"
+
+    def start_opening(self, requester: str, request: dict) -> Opening | None:
+        """Start a new opening with no shares. Returns the one it replaces, if any."""
+        with self.lock:
+            earlier, self.opening = self.opening, Opening(requester, request)
+            return earlier
+
+    def add_share(self, share: DecryptionShare) -> int | None:
+        """Add a share to the current opening, which must exist. Returns how many it
+        has now, or None if this member already has one (the first one is kept)."""
+        with self.lock:
+            if share.i in self.opening.shares:
+                return None
+            self.opening.shares[share.i] = share
+            return len(self.opening.shares)
+
+    def current_opening(self) -> Opening | None:
+        """A copy of the current opening, safe to read while other threads add shares."""
+        with self.lock:
+            if self.opening is None:
+                return None
+            return Opening(self.opening.requester, self.opening.request,
+                           dict(self.opening.shares))
 
     def accept_request(self, name: str, public_key, request: dict) -> bool:
         """Verify and record one request; check and update of seq are one step."""
@@ -562,7 +607,8 @@ class Server:
     def on_request(self, session: Session, message: dict) -> dict:
         """The message is the request itself: {"op", "seq", "body", "sig"}.
         get-commitments and get-vault are such requests; their replies carry the
-        stored commitments or vault."""
+        stored commitments or vault. For open and decryption-share, ok is also
+        false when the accepted request's operation is refused."""
         request = message
         sig = short_sig(request.get("sig"))
         refused = {"op": FETCH_REPLIES.get(request.get("op"), "request-result"), "ok": False}
@@ -585,7 +631,65 @@ class Server:
             return self.send_vault(session)
         if request["op"] == "complaint":
             self.log_complaint(session, sig)
+        if request["op"] == "open":
+            return {"op": "request-result", "ok": self.open_vault(session, request)}
+        if request["op"] == "decryption-share":
+            return {"op": "request-result",
+                    "ok": self.collect_share(session, request["body"])}
         return {"op": "request-result", "ok": True}
+
+    def open_vault(self, session: Session, request: dict) -> bool:
+        """An accepted "open" request: start a new opening. The body is not looked at."""
+        vault = self.state.vault
+        c1 = "(none)" if vault is None else vault["c1"][:8]
+        if vault is None or self.state.commitments is None:
+            self.log.warning("%s: open received from %s: c1=%s -> REFUSED: %s", session.name,
+                             session.name, c1, "no vault is stored" if vault is None
+                             else "no commitments are stored")
+            return False
+        earlier = self.state.start_opening(session.name, request)
+        discarded = "" if earlier is None else (
+            f"; earlier opening asked by {earlier.requester} discarded "
+            f"with {len(earlier.shares)} shares")
+        self.log.info("%s: open received from %s: c1=%s -> ACCEPTED, new opening with no "
+                      "shares%s", session.name, session.name, c1, discarded)
+        return True
+
+    def collect_share(self, session: Session, body: dict) -> bool:
+        """An accepted "decryption-share" request: check its form and store it in the
+        current opening. The proof is not checked here."""
+        shown = " ".join(f"{key}={wire_short(body[key]) if key in body else '(missing)'}"
+                         for key in SHARE_KEYS)
+
+        def refused(why: str) -> bool:
+            self.log.warning("%s: decryption share from %s: %s -> REFUSED: %s",
+                             session.name, session.name, shown, why)
+            return False
+
+        if self.state.current_opening() is None:
+            return refused("no opening is active")
+        if set(body) != set(SHARE_KEYS):
+            return refused("the body must have exactly the keys d, T1, T2, z")
+        values = {}
+        for key in SHARE_KEYS:
+            value = parse_hex(body[key], ELEMENT_HEX_DIGITS)
+            if value is None or format(value, "x") != body[key]:
+                return refused(f"{key} is not lowercase hex without leading zeros "
+                               f"(at most {ELEMENT_HEX_DIGITS} digits)")
+            values[key] = value
+        for key in ("d", "T1", "T2"):
+            if not is_valid_element(values[key]):
+                return refused(f"{key} is not a group element")
+        if values["z"] >= Q:
+            return refused("z is not below q")
+        i = int(session.name[1:])  # the name is M<number>, checked in the handshake
+        count = self.state.add_share(DecryptionShare(i, **values))
+        if count is None:
+            return refused("this member already has a share in this opening, the first is kept")
+        self.log.info("%s: decryption share from %s: %s -> stored, proof NOT checked yet, "
+                      "shares collected: %d, t=%d", session.name, session.name, shown, count,
+                      self.state.commitments["t"])
+        return True
 
     def log_complaint(self, session: Session, sig: str) -> None:
         """One line for an accepted complaint. The member is the logged-in one;

@@ -170,6 +170,56 @@ request signature. The member and its index `i` come from the logged-in session;
 the body is ignored. The server does nothing else: it does not block the member
 or notify anyone.
 
+### open (logged-in member, signed request)
+
+```
+member -> {"op": "open", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "request-result", "ok": true|false}
+```
+
+A member asks to open the vault. It is an ordinary signed request: same
+transcript, same `seq` rule, and an accepted one is added to the ledger. The body
+is ignored. `ok` is false if the request is refused, or if it is accepted but no
+vault or no commitments are stored (then no opening starts; the request stays in
+the ledger and its `seq` is used up).
+
+Otherwise the server starts a new opening with no shares and remembers who asked
+and the request. It replaces any earlier opening and discards that opening's
+shares, which the log says with their number. The requester's own share is not
+added automatically: it sends `decryption-share` like every other member. The
+opening is kept in memory only.
+
+Members get `c_1` with `get-vault`. How a member learns that an opening is running
+is outside this protocol: the server sends no notice and has no request that asks.
+
+### decryption-share (logged-in member, signed request)
+
+```
+member -> {"op": "decryption-share", "seq": <int>,
+           "body": {"d": "<hex>", "T1": "<hex>", "T2": "<hex>", "z": "<hex>"}, "sig": "<hex>"}
+server -> {"op": "request-result", "ok": true|false}
+```
+
+A member that agrees to the opening sends `d = c_1^(s_i) mod p` with the proof
+`T1 = g^w`, `T2 = c_1^w`, `z = w + e s_i mod q` for a random `w`, where
+`e = H("dec", i, c_1, h_i, d, T1, T2)`. `e` is not sent. The index `i` comes from
+the logged-in session name, never from the body.
+
+It is an ordinary signed request. `ok` is false if the request is refused, or if
+it is accepted but the share is refused because:
+
+- no opening is active;
+- the body does not have exactly the keys `d`, `T1`, `T2`, `z`;
+- a value is not a lowercase hex string without `0x` and without leading zeros
+  (`format(x, "x")`; `z` may be `"0"`);
+- `d`, `T1` or `T2` is not a valid group element (`1 < u < p`, `u^q mod p == 1`);
+- `z` is not below `q`;
+- this member already has a share in the current opening (the first one is kept).
+
+A refused share stores nothing, so the member may send a corrected one (with a new
+`seq`). `ok: true` means the share is stored in the current opening; the server has
+**not** checked the proof at this point.
+
 ### Closing
 
 Any frame the server cannot read (bad JSON, no string `op`, bad counter, bad tag)
