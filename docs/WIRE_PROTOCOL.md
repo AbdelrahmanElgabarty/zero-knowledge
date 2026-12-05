@@ -192,8 +192,9 @@ The server stores the upload only if all of these hold; otherwise `ok: false`,
 nothing changes and the reason is logged:
 
 - `c1` and `c2` are hex strings spelled as above;
-- `file` is a non-empty lowercase hex string of even length, for at most
-  1,000,000 bytes (1 MB; hex doubles it and the frame limit is 4 MiB);
+- `file` is a non-empty lowercase hex string of even length (there is no separate
+  size limit; the whole message must fit in one frame, at most 4 MiB, and hex
+  doubles the file);
 - `sig` verifies with the founder's public key;
 - `c1` and `c2` are valid group elements (`1 < u < p`, `u^q mod p == 1`).
 

@@ -47,7 +47,6 @@ FOUNDER_NAME = "founder"
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
 # Signed requests that are answered with stored data: request op -> reply op.
 FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault"}
-MAX_VAULT_FILE_BYTES = 1_000_000   # encrypted file; as hex it still fits in one frame
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
@@ -511,12 +510,12 @@ class Server:
             values.append(value)
         c1, c2 = values
         shown = f"c1={short(c1)} c2={short(c2)}"
-        if not (isinstance(file_hex, str) and 0 < len(file_hex) <= 2 * MAX_VAULT_FILE_BYTES
-                and len(file_hex) % 2 == 0 and LOWER_HEX.fullmatch(file_hex)):
+        if not (isinstance(file_hex, str) and len(file_hex) % 2 == 0
+                and LOWER_HEX.fullmatch(file_hex)):
             size = (f"{len(file_hex)} characters" if isinstance(file_hex, str)
                     else type(file_hex).__name__)
             return refused(f"{shown}: file={wire_short(file_hex)} ({size}) is not lowercase hex "
-                           f"of 1 to {MAX_VAULT_FILE_BYTES} bytes")
+                           "of at least one whole byte")
         file_hash = sha256(bytes.fromhex(file_hex)).hex()
         shown += (f" file={file_hex[:8]} ({len(file_hex) // 2} bytes) "
                   f"SHA-256={file_hash[:8]} sig={short_sig(sig)}")

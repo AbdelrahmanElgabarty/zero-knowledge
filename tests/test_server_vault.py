@@ -11,7 +11,6 @@ from treasury.config import G, GROUP, MAX_FRAME_BYTES, P, Q
 from treasury.encoding import canonical_json, sha256, short_sig, to_hex
 from treasury.login import register_login_secret
 from treasury.requests import sign_request
-from treasury.server import MAX_VAULT_FILE_BYTES
 
 from tests.test_server_commitments import ACCEPTED, REFUSED, CommitmentTestCase
 
@@ -100,19 +99,12 @@ class StoreAndServeTests(VaultTestCase):
         self.assertEqual(self.fetch(peer, 1)["C"], commitments["C"])
         self.assertEqual(self.get(peer, 2), served(message))
 
-    def test_file_at_the_size_limit_fits_in_a_frame_both_ways(self):
-        message = self.vault(data=secrets.token_bytes(MAX_VAULT_FILE_BYTES))
+    def test_a_file_that_nearly_fills_a_frame_goes_both_ways(self):
+        # Hex doubles the file; 1500 bytes are left for the other fields.
+        message = self.vault(data=secrets.token_bytes((MAX_FRAME_BYTES - 1500) // 2))
         self.assertLess(len(json.dumps(message)) + 28, MAX_FRAME_BYTES)  # nonce and tag
         self.assertEqual(self.founder_peer().ask(message), ACCEPTED)
         self.assertEqual(self.get(self.logged_in_member()), served(message))
-
-    def test_file_over_the_size_limit_is_rejected(self):
-        founder = self.founder_peer()
-        message = self.vault(data=bytes(MAX_VAULT_FILE_BYTES + 1))
-        self.assertEqual(founder.ask(message), REFUSED)
-        self.assertIsNone(self.server.state.vault)
-        self.assertIn("is not lowercase hex of 1 to 1000000 bytes", self.log_text())
-        self.assertEqual(founder.ask(self.vault()), ACCEPTED)  # the connection stayed open
 
 
 class SecondUploadTests(VaultTestCase):
@@ -200,10 +192,10 @@ class BadUploadTests(VaultTestCase):
 
     def test_file_spelling(self):
         for bad in ("", "a", "abc", "AB", "0xab", "ab cd", "abcd\n", "zz", "\n\n",
-                    "f" * (2 * MAX_VAULT_FILE_BYTES + 2), 12, True, None, ["ab"], {"ab": 1}):
+                    12, True, None, ["ab"], {"ab": 1}):
             message = self.vault()
             message["file"] = bad
-            self.assert_refused(message, "is not lowercase hex of 1 to")
+            self.assert_refused(message, "is not lowercase hex of at least one whole byte")
         for line in self.log.lines:
             self.assertNotIn("\n", line)
 
