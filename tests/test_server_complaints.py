@@ -34,7 +34,8 @@ class ComplaintTestCase(CommitmentTestCase):
 
     def expected_line(self, i, share, request):
         # h_i = g^(s_i) for an honest founder: computed here without the commitments.
-        return (f"M{i}: received a complaint from member M{i}: the share check of M{i} failed: "
+        return (f"M{i}: received a complaint from member M{i}: M{i} reports that its share "
+                "check failed: "
                 f"h_{i}={short(pow(G, share, P))} sig={short_sig(request['sig'])}")
 
 
@@ -54,7 +55,7 @@ class AcceptedComplaintTests(ComplaintTestCase):
         self.assertEqual(peer.ask(request), OK)
         self.assertEqual(len(self.server.state.ledger), 1)
         self.assertEqual(self.complaint_lines(), [
-            "M1: received a complaint from member M1: the share check of M1 failed: "
+            "M1: received a complaint from member M1: M1 reports that its share check failed: "
             f"h_1 is unknown because no commitments are stored sig={short_sig(request['sig'])}"])
 
     def test_other_member_and_other_t_and_n(self):

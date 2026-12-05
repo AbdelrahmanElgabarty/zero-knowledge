@@ -597,8 +597,9 @@ class Server:
         else:
             C = [int(value, 16) for value in stored["C"]]
             h_i = f"h_{i}={short(verification_key(i, C, P, Q))}"
-        self.log.warning("%s: received a complaint from member %s: the share check of %s failed: "
-                         "%s sig=%s", session.name, session.name, session.name, h_i, sig)
+        self.log.warning("%s: received a complaint from member %s: %s reports that its share "
+                         "check failed: %s sig=%s", session.name, session.name, session.name,
+                         h_i, sig)
 
     def send_commitments(self, session: Session) -> dict:
         """The reply to an accepted get-commitments request."""

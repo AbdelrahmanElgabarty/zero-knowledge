@@ -163,7 +163,8 @@ server -> {"op": "request-result", "ok": true|false}
 A member sends it when its share check `g^(s_i) = h_i` fails. It is an ordinary
 signed request: same transcript, same `seq` rule, same replies, and an accepted
 one is added to the ledger. For an accepted complaint the server also logs a
-warning that the share check of that member failed, with `h_i` computed from the
+warning that the member reports a failed share check (the server cannot verify
+the claim), with `h_i` computed from the
 stored commitments (or that `h_i` is unknown because none are stored) and the
 request signature. The member and its index `i` come from the logged-in session;
 the body is ignored. The server does nothing else: it does not block the member
