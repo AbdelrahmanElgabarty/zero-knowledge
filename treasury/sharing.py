@@ -62,9 +62,27 @@ def verification_key(member_index: int, commitments: list[int],
     return h_i
 
 
-def verify_share(share: int, member_index: int, commitments: list[int], p: int, q: int, g: int) -> bool:
-    """TODO: check g^share equals C0*C1^i*... modulo p."""
-    raise NotImplementedError
+def verify_share(share: int, member_index: int, commitments: list[int],
+                 p: int, q: int, g: int) -> bool:
+    """Check g^share == h_i = C_0 * C_1^i * ... * C_(t-1)^(i^(t-1)) mod p.
+
+    Returns True only if share is an int in 0..q-1, member_index >= 1, every
+    commitment is a valid order-q group element (1 < C_k < p and C_k^q mod p == 1),
+    and g^share mod p == h_i. Never raises on a bad share.
+    """
+    if isinstance(share, bool) or not isinstance(share, int):
+        return False
+    if isinstance(member_index, bool) or not isinstance(member_index, int) or member_index <= 0:
+        return False
+    if not (0 <= share < q) or not commitments:
+        return False
+    for c_k in commitments:
+        if isinstance(c_k, bool) or not isinstance(c_k, int):
+            return False
+        if not (1 < c_k < p and pow(c_k, q, p) == 1):
+            return False
+    h_i = verification_key(member_index, commitments, p, q)
+    return pow(g, share, p) == h_i
 
 
 def lagrange_coefficient(i: int, selected_indices: list[int], q: int) -> int:

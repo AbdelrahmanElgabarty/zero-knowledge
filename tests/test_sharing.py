@@ -10,6 +10,7 @@ from treasury.sharing import (
     make_shares,
     vault_public_key,
     verification_key,
+    verify_share,
 )
 
 
@@ -96,6 +97,26 @@ class CommitmentsAndVerificationKeysTests(unittest.TestCase):
                 for i, s_i in enumerate(shares, start=1):
                     self.assertEqual(pow(G, s_i, P), verification_key(i, commitments, P, Q))
 
+class VerifyShareTests(unittest.TestCase):
+    def test_valid_share_accepted_and_tampered_share_rejected(self):
+        secret = 1 + secrets.randbelow(Q - 1)
+        coeffs, shares = make_shares(secret, t=3, n=5, q=Q)
+        commitments = make_commitments(coeffs, P, G)
+        for i, s_i in enumerate(shares, start=1):
+            self.assertTrue(verify_share(s_i, i, commitments, P, Q, G))
+            self.assertFalse(verify_share((s_i + 1) % Q, i, commitments, P, Q, G))
+            self.assertFalse(verify_share(s_i, (i % 5) + 1, commitments, P, Q, G))
+
+    def test_out_of_range_and_bad_inputs_return_false_without_raising(self):
+        secret = 1 + secrets.randbelow(Q - 1)
+        coeffs, shares = make_shares(secret, t=3, n=5, q=Q)
+        commitments = make_commitments(coeffs, P, G)
+        self.assertFalse(verify_share(-1, 1, commitments, P, Q, G))
+        self.assertFalse(verify_share(Q, 1, commitments, P, Q, G))
+        self.assertFalse(verify_share(shares[0] + Q, 1, commitments, P, Q, G))
+        self.assertFalse(verify_share(shares[0], 0, commitments, P, Q, G))
+        self.assertFalse(verify_share(shares[0], 1, [], P, Q, G))
+        self.assertFalse(verify_share(shares[0], 1, [1, commitments[1], commitments[2]], P, Q, G))
 
 if __name__ == "__main__":
     unittest.main()
