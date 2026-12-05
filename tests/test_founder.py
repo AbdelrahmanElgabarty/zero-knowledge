@@ -247,6 +247,35 @@ class ShortSigTests(unittest.TestCase):
         self.assertEqual(short_sig("zz\nfake"), repr("zz\nfake"[:8]))  # not hex: repr
         self.assertEqual(short_sig(None), "NoneType")
 
+class FounderShareDistributionTests(InTempRuntime):
+    def test_distribute_shares_writes_private_files_and_never_stores_secret(self):
+        from treasury.config import Q
+        from treasury.encoding import to_hex
 
+        log = Log()
+        coefficients = founder.distribute_shares(t=3, n=5, log=log)
+        self.assertEqual(len(coefficients), 3)
+        secret_hex = to_hex(coefficients[0])
+
+        for i in range(1, 6):
+            share_path = program_dir(f"M{i}") / founder.SHARE_FILE
+            self.assertTrue(share_path.exists())
+            data = json.loads(share_path.read_text(encoding="utf-8"))
+            self.assertEqual(data["group"], GROUP)
+            self.assertEqual(data["index"], i)
+            self.assertEqual(data["name"], f"M{i}")
+            share_int = int(data["share"], 16)
+            self.assertTrue(0 <= share_int < Q)
+            self.assertNotIn(data["share"], log.text())
+
+        # Secret s and polynomial coefficients must not exist in any file or log
+        for coeff in coefficients:
+            coeff_hex = to_hex(coeff)
+            self.assertNotIn(coeff_hex, log.text())
+            for file_path in pathlib.Path("runtime").rglob("*"):
+                if file_path.is_file():
+                    self.assertNotIn(coeff_hex, file_path.read_text(encoding="utf-8", errors="ignore"))
+        self.assertNotIn(secret_hex, log.text())
+        
 if __name__ == "__main__":
     unittest.main()
