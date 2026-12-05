@@ -276,6 +276,30 @@ class FounderShareDistributionTests(InTempRuntime):
                 if file_path.is_file():
                     self.assertNotIn(coeff_hex, file_path.read_text(encoding="utf-8", errors="ignore"))
         self.assertNotIn(secret_hex, log.text())
+
+class FounderCommitmentsTests(InTempRuntime):
+    def test_founder_self_certificate_and_signed_commitments(self):
+        from treasury.config import G, P, Q
+        from treasury.encoding import to_hex
+        from treasury.sharing import make_commitments, make_shares
+
+        log = Log()
+        founder_key = founder.founder_key_pair(log)
+        cert = founder.issue_founder_certificate(founder_key, "2099-12-31", log)
+        self.assertTrue(certs.verify_certificate(cert, founder_key.public_key(), "founder"))
+
+        coeffs, _ = make_shares(12345, t=3, n=5, q=Q)
+        commitments = make_commitments(coeffs, P, G)
+        msg = founder.sign_commitments(founder_key, 3, 5, commitments)
+        self.assertEqual(msg["op"], "upload-commitments")
+        self.assertTrue(founder.verify_commitments_signature(
+            founder_key.public_key(), 3, 5, msg["C"], msg["sig"]))
+
+        # Modifying any commitment invalidates the signature
+        tampered = list(msg["C"])
+        tampered[0] = to_hex((commitments[0] + 1) % P)
+        self.assertFalse(founder.verify_commitments_signature(
+            founder_key.public_key(), 3, 5, tampered, msg["sig"]))
         
 if __name__ == "__main__":
     unittest.main()

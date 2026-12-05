@@ -11,6 +11,22 @@ import json
 import os
 import secrets
 
+import socket
+
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from . import certificates as certs, framing
+from .config import (DEFAULT_CERT_EXPIRES, DEFAULT_N, DEFAULT_T, G, GROUP,
+                     HOST, P, Q, RUNTIME_DIR, SERVER_PORT,
+                     SOCKET_TIMEOUT_SECONDS, member_names, program_dir,
+                     validate_group)
+from .encoding import canonical_json, sha256, short, short_sig, to_hex
+from .logging_utils import get_logger
+from .member import Identity, do_handshake
+from .sharing import make_commitments, make_shares
+
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -158,15 +174,123 @@ def distribute_shares(t: int, n: int, log) -> list[int]:
                  index, name, share_path)
     return coefficients
 
+def issue_founder_certificate(founder_key, expires: str, log) -> dict:
+    """Issue the founder's own self-signed certificate at runtime/founder/cert.json."""
+    folder = program_dir("founder")
+    founder_pub_pem = certs.public_key_to_pem(founder_key.public_key())
+    cert = certs.create_certificate(founder_key, "founder", founder_pub_pem, expires)
+    ok, reason = certs.check_certificate(cert.to_dict(), founder_key.public_key(), "founder")
+    if not ok:
+        raise RuntimeError(f"freshly issued certificate for founder failed: {reason}")
+    _write(folder / "cert.json", json.dumps(cert.to_dict(), indent=2))
+    log.info("issued certificate to founder: group %s, expires %s, public key hash %s, "
+             "signed bytes hash %s, sig %s, written to %s",
+             GROUP, expires, short(sha256(founder_pub_pem.encode())),
+             short(sha256(canonical_json(cert.unsigned_fields()))),
+             short_sig(cert.sig), folder)
+    return cert.to_dict()
+
+
+def sign_commitments(founder_key, t: int, n: int, commitments: list[int]) -> dict:
+    """Build and sign the upload-commitments message per the settled design."""
+    c_hex = [to_hex(c) for c in commitments]
+    signed_bytes = canonical_json(["commitments", GROUP, t, n, c_hex])
+    sig = founder_key.sign(signed_bytes, ec.ECDSA(hashes.SHA256())).hex()
+    return {
+        "op": "upload-commitments",
+        "t": t,
+        "n": n,
+        "C": c_hex,
+        "sig": sig,
+    }
+
+
+def verify_commitments_signature(founder_public_key, t: int, n: int,
+                                 c_hex: list[str], sig_hex: str) -> bool:
+    """Verify the founder's ECDSA signature on ["commitments", GROUP, t, n, C]."""
+    signed_bytes = canonical_json(["commitments", GROUP, t, n, c_hex])
+    try:
+        founder_public_key.verify(bytes.fromhex(sig_hex), signed_bytes,
+                                  ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, ValueError, TypeError):
+        return False
+
+
+class FounderClient:
+    """Authenticated, encrypted connection from the founder to the server."""
+
+    def __init__(self, founder_key, founder_cert: dict, host: str, port: int, log):
+        self.identity = Identity(
+            name="founder",
+            private_key=founder_key,
+            certificate=founder_cert,
+            founder_public_key=founder_key.public_key(),
+        )
+        self.host = host
+        self.port = port
+        self.log = log
+        self.sock: socket.socket | None = None
+        self.channel = None
+
+    def __enter__(self) -> "FounderClient":
+        self.sock = socket.create_connection((self.host, self.port),
+                                             timeout=SOCKET_TIMEOUT_SECONDS)
+        self.log.info("connected to server %s:%d", self.host, self.port)
+        try:
+            self.channel = do_handshake(self.sock, self.identity, self.log)
+        except BaseException:
+            self.close()
+            raise
+        self.log.info("channel: founder handshake OK, AES-256-GCM on")
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.channel = None
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+
+    def exchange(self, message: dict, expected_op: str) -> dict:
+        payload = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        framing.send_bytes(self.sock, self.channel.encrypt(payload))
+        frame = framing.recv_bytes(self.sock)
+        if frame is None:
+            raise RuntimeError("server closed the connection")
+        reply = json.loads(self.channel.decrypt(frame))
+        if not isinstance(reply, dict) or reply.get("op") != expected_op:
+            raise RuntimeError(f"expected {expected_op}, server sent {reply!r}")
+        return reply
+
+
+def upload_commitments(client: FounderClient, founder_key, t: int, n: int,
+                       coefficients: list[int], log) -> list[int]:
+    """Compute C_k = g^(a_k) mod p, sign them, and upload to the server."""
+    commitments = make_commitments(coefficients, P, G)
+    message = sign_commitments(founder_key, t, n, commitments)
+    reply = client.exchange(message, "upload-result")
+    ok = reply.get("ok") is True
+    c_preview = ", ".join(f"C_{k}={short(c)}" for k, c in enumerate(commitments))
+    log.info("upload-commitments (t=%d, n=%d, %s, sig=%s): %s",
+             t, n, c_preview, short_sig(message["sig"]),
+             "ACCEPTED" if ok else "REJECTED")
+    if not ok:
+        raise RuntimeError("server rejected upload-commitments")
+    return commitments
 
 def main():
     parser = argparse.ArgumentParser(description="Treasury founder setup")
     parser.add_argument("--t", type=int, default=DEFAULT_T)
     parser.add_argument("--n", type=int, default=DEFAULT_N)
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=SERVER_PORT)
     parser.add_argument("--expires", default=DEFAULT_CERT_EXPIRES,
                         help="certificate expiry date, YYYY-MM-DD")
     parser.add_argument("--vault", action="store_true",
-                        help="Phase 2: generate shares, commitments, and vault")
+                        help="Phase 2: generate shares, upload commitments and vault")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -176,13 +300,20 @@ def main():
 
     founder_key = founder_key_pair(log)
     if args.vault:
-        distribute_shares(args.t, args.n, log)
-        log.info("TODO (M2-10..M2-12): upload commitments, create vault, erase secrets")
+        cert_path = program_dir("founder") / "cert.json"
+        if not cert_path.exists():
+            log.error("missing %s: run Phase 1 (python -m treasury.founder) first", cert_path)
+            raise SystemExit(1)
+        founder_cert = json.loads(cert_path.read_text(encoding="utf-8"))
+        coefficients = distribute_shares(args.t, args.n, log)
+        with FounderClient(founder_key, founder_cert, args.host, args.port, log) as client:
+            upload_commitments(client, founder_key, args.t, args.n, coefficients, log)
+        log.info("TODO (M2-11..M2-12): create/upload vault, erase secrets")
         return
 
     if not issue_certificates(founder_key, args.n, args.expires, log):
         raise SystemExit(1)
-
+    issue_founder_certificate(founder_key, args.expires, log)
 
 if __name__ == "__main__":
     main()
