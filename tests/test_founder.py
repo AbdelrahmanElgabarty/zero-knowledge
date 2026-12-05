@@ -276,6 +276,93 @@ class FounderShareDistributionTests(InTempRuntime):
                 if file_path.is_file():
                     self.assertNotIn(coeff_hex, file_path.read_text(encoding="utf-8", errors="ignore"))
         self.assertNotIn(secret_hex, log.text())
+
+class FounderCommitmentsTests(InTempRuntime):
+    def test_signed_commitments_reject_tampered_value(self):
+        from treasury.config import G, P, Q
+        from treasury.encoding import to_hex
+        from treasury.sharing import make_commitments, make_shares
+
+        log = Log()
+        founder_key = founder.founder_key_pair(log)
+        coeffs, _ = make_shares(12345, t=3, n=5, q=Q)
+        commitments = make_commitments(coeffs, P, G)
+        msg = founder.sign_commitments(founder_key, 3, 5, commitments)
+        self.assertEqual(msg["op"], "upload-commitments")
+        self.assertTrue(founder.verify_commitments_signature(
+            founder_key.public_key(), 3, 5, msg["C"], msg["sig"]))
+
+        tampered = list(msg["C"])
+        tampered[0] = to_hex((commitments[0] + 1) % P)
+        self.assertFalse(founder.verify_commitments_signature(
+            founder_key.public_key(), 3, 5, tampered, msg["sig"]))
+
+    def test_uploads_commitments_to_running_server(self):
+        import socket
+        import threading
+        from treasury.config import P
+        from treasury.encoding import to_hex
+
+        log = Log()
+        certs.create_own_key_pair(program_dir("server"))
+        for i in range(1, 6):
+            certs.create_own_key_pair(program_dir(f"M{i}"))
+        founder_key = founder.founder_key_pair(log)
+        self.assertTrue(founder.issue_certificates(founder_key, 5, "2099-12-31", log))
+        self.assertFalse((program_dir("founder") / "cert.json").exists())
+
+        server_log = Log()
+        srv_identity = server.load_identity(
+            program_dir("server"), program_dir("server") / "founder.pub")
+        srv = server.Server(srv_identity, server_log, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.close)
+
+        coefficients = founder.distribute_shares(3, 5, log)
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=5) as sock:
+            commitments = founder.upload_commitments(sock, founder_key, 3, 5, coefficients, log)
+            # A tampered upload on the same plain connection is rejected
+            bad_msg = founder.sign_commitments(founder_key, 3, 5, commitments)
+            bad_msg["C"][0] = to_hex((commitments[0] + 1) % P)
+            bad_reply = founder.send_upload(sock, bad_msg)
+            self.assertEqual(bad_reply, {"op": "upload-result", "ok": False})
+
+        self.assertIsNotNone(srv.state.commitments)
+        self.assertEqual(srv.state.commitments["t"], 3)
+        self.assertEqual(srv.state.commitments["n"], 5)
+        self.assertEqual(srv.state.commitments["C"], [to_hex(c) for c in commitments])
+        self.assertNotIn("handshake REFUSED", server_log.text())
+        self.assertIn("ACCEPTED", log.text())
+
+    def test_phase2_cli_uploads_commitments_to_running_server(self):
+        import threading
+
+        certs.create_own_key_pair(program_dir("server"))
+        for i in range(1, 6):
+            certs.create_own_key_pair(program_dir(f"M{i}"))
+        founder_key = founder.founder_key_pair(Log())
+        self.assertTrue(founder.issue_certificates(founder_key, 5, "2099-12-31", Log()))
+
+        server_log = Log()
+        srv_identity = server.load_identity(
+            program_dir("server"), program_dir("server") / "founder.pub")
+        srv = server.Server(srv_identity, server_log, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.close)
+
+        env = dict(os.environ, PYTHONPATH=str(REPO))
+        result = subprocess.run(
+            [sys.executable, "-m", "treasury.founder", "--vault", "--t", "3", "--n", "5",
+             "--port", str(srv.port)],
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(srv.state.commitments)
+        self.assertEqual(srv.state.commitments["t"], 3)
+        self.assertEqual(srv.state.commitments["n"], 5)
+        self.assertEqual(len(srv.state.commitments["C"]), 3)
+        self.assertFalse((program_dir("founder") / "cert.json").exists())
+        self.assertNotIn("handshake REFUSED", server_log.text())
         
 if __name__ == "__main__":
     unittest.main()

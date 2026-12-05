@@ -10,16 +10,20 @@ import argparse
 import json
 import os
 import secrets
+import socket
 
-from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from . import certificates as certs
-from .config import (DEFAULT_CERT_EXPIRES, DEFAULT_N, DEFAULT_T, GROUP, Q,
-                     RUNTIME_DIR, member_names, program_dir, validate_group)
+from . import certificates as certs, framing
+from .config import (DEFAULT_CERT_EXPIRES, DEFAULT_N, DEFAULT_T, G, GROUP,
+                     HOST, P, Q, RUNTIME_DIR, SERVER_PORT,
+                     SOCKET_TIMEOUT_SECONDS, member_names, program_dir,
+                     validate_group)
 from .encoding import canonical_json, sha256, short, short_sig, to_hex
 from .logging_utils import get_logger
-from .sharing import make_shares
+from .sharing import make_commitments, make_shares
 
 SHARE_FILE = "share.json"
 
@@ -158,15 +162,67 @@ def distribute_shares(t: int, n: int, log) -> list[int]:
                  index, name, share_path)
     return coefficients
 
+def sign_commitments(founder_key, t: int, n: int, commitments: list[int]) -> dict:
+    """Build and sign the upload-commitments message per the settled design."""
+    c_hex = [to_hex(c) for c in commitments]
+    signed_bytes = canonical_json(["commitments", GROUP, t, n, c_hex])
+    sig = founder_key.sign(signed_bytes, ec.ECDSA(hashes.SHA256())).hex()
+    return {
+        "op": "upload-commitments",
+        "t": t,
+        "n": n,
+        "C": c_hex,
+        "sig": sig,
+    }
+
+
+def verify_commitments_signature(founder_public_key, t: int, n: int,
+                                 c_hex: list[str], sig_hex: str) -> bool:
+    """Verify the founder's ECDSA signature on ["commitments", GROUP, t, n, C]."""
+    signed_bytes = canonical_json(["commitments", GROUP, t, n, c_hex])
+    try:
+        founder_public_key.verify(bytes.fromhex(sig_hex), signed_bytes,
+                                  ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, ValueError, TypeError):
+        return False
+
+def send_upload(sock: socket.socket, message: dict) -> dict:
+    """Send one signed founder upload as a plain JSON frame and read the plain reply."""
+    framing.send_json(sock, message)
+    reply = framing.recv_json(sock)
+    if reply is None:
+        raise RuntimeError("server closed the connection")
+    if not isinstance(reply, dict) or reply.get("op") != "upload-result":
+        raise RuntimeError(f"expected upload-result, server sent {reply!r}")
+    return reply
+
+
+def upload_commitments(sock: socket.socket, founder_key, t: int, n: int,
+                       coefficients: list[int], log) -> list[int]:
+    """Compute C_k = g^(a_k) mod p, sign them, and upload as a plain JSON frame."""
+    commitments = make_commitments(coefficients, P, G)
+    message = sign_commitments(founder_key, t, n, commitments)
+    reply = send_upload(sock, message)
+    ok = reply.get("ok") is True
+    c_preview = ", ".join(f"C_{k}={short(c)}" for k, c in enumerate(commitments))
+    log.info("upload-commitments (t=%d, n=%d, %s, sig=%s): %s",
+             t, n, c_preview, short_sig(message["sig"]),
+             "ACCEPTED" if ok else "REJECTED")
+    if not ok:
+        raise RuntimeError("server rejected upload-commitments")
+    return commitments
 
 def main():
     parser = argparse.ArgumentParser(description="Treasury founder setup")
     parser.add_argument("--t", type=int, default=DEFAULT_T)
     parser.add_argument("--n", type=int, default=DEFAULT_N)
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=SERVER_PORT)
     parser.add_argument("--expires", default=DEFAULT_CERT_EXPIRES,
                         help="certificate expiry date, YYYY-MM-DD")
     parser.add_argument("--vault", action="store_true",
-                        help="Phase 2: generate shares, commitments, and vault")
+                        help="Phase 2: generate shares, upload commitments and vault")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -176,13 +232,15 @@ def main():
 
     founder_key = founder_key_pair(log)
     if args.vault:
-        distribute_shares(args.t, args.n, log)
-        log.info("TODO (M2-10..M2-12): upload commitments, create vault, erase secrets")
+        coefficients = distribute_shares(args.t, args.n, log)
+        with socket.create_connection((args.host, args.port),
+                                      timeout=SOCKET_TIMEOUT_SECONDS) as sock:
+            upload_commitments(sock, founder_key, args.t, args.n, coefficients, log)
+        log.info("TODO (M2-11..M2-12): create/upload vault, erase secrets")
         return
 
     if not issue_certificates(founder_key, args.n, args.expires, log):
         raise SystemExit(1)
-
 
 if __name__ == "__main__":
     main()
