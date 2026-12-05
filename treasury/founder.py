@@ -4,13 +4,14 @@ Phase 1 (certificates):
     python -m treasury.founder [--n N]
 
 Phase 2 (Milestone 2 vault setup, after the server is running):
-    python -m treasury.founder --vault --t T --n N
+    python -m treasury.founder --vault --t T --n N [--vault-file PATH]
 """
 import argparse
 import json
 import os
 import secrets
 import socket
+from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
@@ -23,9 +24,11 @@ from .config import (DEFAULT_CERT_EXPIRES, DEFAULT_N, DEFAULT_T, G, GROUP,
                      validate_group)
 from .encoding import canonical_json, sha256, short, short_sig, to_hex
 from .logging_utils import get_logger
-from .sharing import make_commitments, make_shares
+from .sharing import make_commitments, make_shares, vault_public_key
+from .vault import new_vault
 
 SHARE_FILE = "share.json"
+DEFAULT_VAULT_CONTENT = b"ICS505 Treasury Vault Secret: Club emergency reserve transfer code 4921.\n"
 
 
 def _write(path, data) -> None:
@@ -90,12 +93,7 @@ def founder_key_pair(log):
 
 
 def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
-    """A certificate for the server and M1..Mn, from the public keys they made.
-
-    The server and each member create their own key pair with --keygen; the
-    founder reads only public_key.pem. Every key is checked first: if any is
-    missing or bad, each problem is logged and no certificate is written, so
-    the setup is never half done. True if every certificate was issued."""
+    """A certificate for the server and M1..Mn, from the public keys they made."""
     names = ["server"] + member_names(n)
     public_keys, problems = {}, []
     for name in names:
@@ -118,7 +116,6 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
         folder = program_dir(name)
         cert = certs.create_certificate(founder_key, name, public_keys[name], expires)
 
-        # Self-check before handing out: the certificate must verify.
         ok, reason = certs.check_certificate(cert.to_dict(), founder_key.public_key(), name)
         if not ok:
             raise RuntimeError(f"freshly issued certificate for {name} failed: {reason}")
@@ -136,11 +133,7 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
 
 def distribute_shares(t: int, n: int, log) -> list[int]:
     """Pick random s in Z_q, split into n shares (threshold t), and write each
-    member's private share file runtime/Mi/share.json.
-
-    Returns the polynomial coefficients in memory only (never written to disk
-    or logged) for the commitment step.
-    """
+    member's private share file runtime/Mi/share.json."""
     if not (1 <= t <= n):
         raise ValueError(f"require 1 <= t <= n, got t={t}, n={n}")
     secret = 1 + secrets.randbelow(Q - 1)
@@ -162,8 +155,9 @@ def distribute_shares(t: int, n: int, log) -> list[int]:
                  index, name, share_path)
     return coefficients
 
+
 def sign_commitments(founder_key, t: int, n: int, commitments: list[int]) -> dict:
-    """Build and sign the upload-commitments message per the settled design."""
+    """Build and sign the upload-commitments message."""
     c_hex = [to_hex(c) for c in commitments]
     signed_bytes = canonical_json(["commitments", GROUP, t, n, c_hex])
     sig = founder_key.sign(signed_bytes, ec.ECDSA(hashes.SHA256())).hex()
@@ -186,6 +180,35 @@ def verify_commitments_signature(founder_public_key, t: int, n: int,
         return True
     except (InvalidSignature, ValueError, TypeError):
         return False
+
+
+def sign_vault(founder_key, c1: int, c2: int, encrypted_file: bytes) -> dict:
+    """Build and sign the upload-vault message."""
+    c1_hex = to_hex(c1)
+    c2_hex = to_hex(c2)
+    file_hash_hex = sha256(encrypted_file).hex()
+    signed_bytes = canonical_json(["vault", GROUP, c1_hex, c2_hex, file_hash_hex])
+    sig = founder_key.sign(signed_bytes, ec.ECDSA(hashes.SHA256())).hex()
+    return {
+        "op": "upload-vault",
+        "c1": c1_hex,
+        "c2": c2_hex,
+        "file": encrypted_file.hex(),
+        "sig": sig,
+    }
+
+
+def verify_vault_signature(founder_public_key, c1_hex: str, c2_hex: str,
+                           encrypted_file: bytes, sig_hex: str) -> bool:
+    """Verify the founder's ECDSA signature on ["vault", GROUP, c1, c2, SHA256(file)]."""
+    signed_bytes = canonical_json(["vault", GROUP, c1_hex, c2_hex, sha256(encrypted_file).hex()])
+    try:
+        founder_public_key.verify(bytes.fromhex(sig_hex), signed_bytes,
+                                  ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, ValueError, TypeError):
+        return False
+
 
 def send_upload(sock: socket.socket, message: dict) -> dict:
     """Send one signed founder upload as a plain JSON frame and read the plain reply."""
@@ -213,6 +236,23 @@ def upload_commitments(sock: socket.socket, founder_key, t: int, n: int,
         raise RuntimeError("server rejected upload-commitments")
     return commitments
 
+
+def create_and_upload_vault(sock: socket.socket, founder_key, h: int,
+                            plaintext: bytes, log) -> tuple[int, int, bytes]:
+    """Create the encrypted vault under h = C_0 and upload (c1, c2, file) over
+    the same plain founder connection."""
+    c1, c2, encrypted_file = new_vault(h, plaintext)
+    message = sign_vault(founder_key, c1, c2, encrypted_file)
+    reply = send_upload(sock, message)
+    ok = reply.get("ok") is True
+    log.info("upload-vault (c1=%s, c2=%s, file_sha256=%s, sig=%s): %s",
+             short(c1), short(c2), short(sha256(encrypted_file)),
+             short_sig(message["sig"]), "ACCEPTED" if ok else "REJECTED")
+    if not ok:
+        raise RuntimeError("server rejected upload-vault")
+    return c1, c2, encrypted_file
+
+
 def main():
     parser = argparse.ArgumentParser(description="Treasury founder setup")
     parser.add_argument("--t", type=int, default=DEFAULT_T)
@@ -223,6 +263,8 @@ def main():
                         help="certificate expiry date, YYYY-MM-DD")
     parser.add_argument("--vault", action="store_true",
                         help="Phase 2: generate shares, upload commitments and vault")
+    parser.add_argument("--vault-file", type=Path, default=None,
+                        help="optional file to encrypt into the vault")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -232,15 +274,18 @@ def main():
 
     founder_key = founder_key_pair(log)
     if args.vault:
+        plaintext = args.vault_file.read_bytes() if args.vault_file else DEFAULT_VAULT_CONTENT
         coefficients = distribute_shares(args.t, args.n, log)
         with socket.create_connection((args.host, args.port),
                                       timeout=SOCKET_TIMEOUT_SECONDS) as sock:
-            upload_commitments(sock, founder_key, args.t, args.n, coefficients, log)
-        log.info("TODO (M2-11..M2-12): create/upload vault, erase secrets")
+            commitments = upload_commitments(sock, founder_key, args.t, args.n, coefficients, log)
+            create_and_upload_vault(sock, founder_key, vault_public_key(commitments), plaintext, log)
+        log.info("TODO (M2-12): erase secrets")
         return
 
     if not issue_certificates(founder_key, args.n, args.expires, log):
         raise SystemExit(1)
+
 
 if __name__ == "__main__":
     main()

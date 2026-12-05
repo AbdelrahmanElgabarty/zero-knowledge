@@ -363,6 +363,74 @@ class FounderCommitmentsTests(InTempRuntime):
         self.assertEqual(len(srv.state.commitments["C"]), 3)
         self.assertFalse((program_dir("founder") / "cert.json").exists())
         self.assertNotIn("handshake REFUSED", server_log.text())
-        
+
+class FounderVaultTests(InTempRuntime):
+    def test_sign_vault_and_tamper_detection(self):
+        from treasury.config import G, P
+
+        log = Log()
+        founder_key = founder.founder_key_pair(log)
+        c1 = pow(G, 11, P)
+        c2 = pow(G, 19, P)
+        encrypted_file = b"fake-ciphertext-bytes"
+
+        msg = founder.sign_vault(founder_key, c1, c2, encrypted_file)
+        self.assertEqual(msg["op"], "upload-vault")
+        self.assertEqual(bytes.fromhex(msg["file"]), encrypted_file)
+        self.assertTrue(founder.verify_vault_signature(
+            founder_key.public_key(), msg["c1"], msg["c2"], encrypted_file, msg["sig"]))
+        self.assertFalse(founder.verify_vault_signature(
+            founder_key.public_key(), msg["c1"], msg["c2"], b"tampered", msg["sig"]))
+
+    def test_upload_vault_on_same_connection_and_decrypt_with_t_shares(self):
+        import threading
+        from treasury.config import P, Q
+        from treasury.sharing import lagrange_coefficient
+        from treasury.vault import open_vault
+
+        certs.create_own_key_pair(program_dir("server"))
+        for i in range(1, 6):
+            certs.create_own_key_pair(program_dir(f"M{i}"))
+        founder_key = founder.founder_key_pair(Log())
+        self.assertTrue(founder.issue_certificates(founder_key, 5, "2099-12-31", Log()))
+
+        server_log = Log()
+        srv_identity = server.load_identity(
+            program_dir("server"), program_dir("server") / "founder.pub")
+        srv = server.Server(srv_identity, server_log, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.close)
+
+        vault_input = pathlib.Path("secret_doc.txt")
+        plaintext = b"Club treasury secret for M2-11 integration test.\n"
+        vault_input.write_bytes(plaintext)
+
+        env = dict(os.environ, PYTHONPATH=str(REPO))
+        result = subprocess.run(
+            [sys.executable, "-m", "treasury.founder", "--vault", "--t", "3", "--n", "5",
+             "--port", str(srv.port), "--vault-file", str(vault_input)],
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(srv.state.commitments)
+        self.assertIsNotNone(srv.state.vault)
+
+        c1 = int(srv.state.vault["c1"], 16)
+        c2 = int(srv.state.vault["c2"], 16)
+        blob = bytes.fromhex(srv.state.vault["file"])
+        shares = {
+            i: int(json.loads((program_dir(f"M{i}") / founder.SHARE_FILE).read_text())["share"], 16)
+            for i in range(1, 6)
+        }
+        # Decrypt with two different 3-member subsets using Lagrange in the exponent
+        for subset in ([1, 3, 5], [2, 4, 5]):
+            D = 1
+            for i in subset:
+                d_i = pow(c1, shares[i], P)
+                lam = lagrange_coefficient(i, subset, Q)
+                D = (D * pow(d_i, lam, P)) % P
+            m = (c2 * pow(D, -1, P)) % P
+            self.assertEqual(open_vault(m, blob), plaintext)
+            
 if __name__ == "__main__":
     unittest.main()
