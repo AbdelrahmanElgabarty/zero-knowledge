@@ -62,6 +62,43 @@ class TestMakeDecShare(unittest.TestCase):
         b = dec.make_dec_share(1, self.shares[1], self.c1, self.h_i[1])
         self.assertNotEqual(a["T1"], b["T1"])
 
+class TestVerifyDecShare(unittest.TestCase):
+    def setUp(self):
+        self.s, self.shares, self.h_i, self.h = make_club(3, 5)
+        self.m, self.c1, self.c2 = make_ciphertext(self.h)
+
+    def share(self, i, **kw):
+        return dec.make_dec_share(i, self.shares[i], self.c1, self.h_i[i], **kw)
+
+    def test_honest_share_verifies(self):
+        for i in range(1, 6):
+            ok, e = dec.verify_dec_share(i, self.c1, self.h_i[i], self.share(i))
+            self.assertTrue(ok)
+            self.assertIsNotNone(e)
+
+    def test_cheating_d_times_g_fails(self):             # attack A5
+        bad = pow(self.c1, self.shares[3], p) * g % p
+        self.assertFalse(dec.verify_dec_share(3, self.c1, self.h_i[3], self.share(3, d=bad))[0])
+
+    def test_tampered_fields_fail(self):
+        sh = self.share(2)
+        for key in ("d", "T1", "T2", "z"):
+            t = dict(sh)
+            t[key] = format((int(sh[key], 16) + 1) % p, "x")
+            self.assertFalse(dec.verify_dec_share(2, self.c1, self.h_i[2], t)[0], key)
+
+    def test_missing_or_bad_fields_fail(self):
+        sh = self.share(2)
+        self.assertFalse(dec.verify_dec_share(2, self.c1, self.h_i[2], {"d": sh["d"]})[0])
+        self.assertFalse(dec.verify_dec_share(2, self.c1, self.h_i[2], {**sh, "d": "XYZ"})[0])
+        self.assertFalse(dec.verify_dec_share(2, self.c1, self.h_i[2], {**sh, "d": "1"})[0])
+
+    def test_wrong_member_index_fails(self):
+        self.assertFalse(dec.verify_dec_share(4, self.c1, self.h_i[4], self.share(3))[0])
+
+    def test_share_not_matching_commitments_fails(self):  # attack A6: bad share for M4
+        bad = dec.make_dec_share(4, (self.shares[4] + 1) % q, self.c1, self.h_i[4])
+        self.assertFalse(dec.verify_dec_share(4, self.c1, self.h_i[4], bad)[0])
 
 if __name__ == "__main__":
     unittest.main()

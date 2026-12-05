@@ -36,3 +36,17 @@ def make_dec_share(i: int, s_i: int, c1: int, h_i: int, d: int = None) -> dict:
     e = H("dec", i, c1, h_i, d, T1, T2)
     z = (w + e * s_i) % q
     return {"d": _hx(d), "T1": _hx(T1), "T2": _hx(T2), "z": _hx(z)}
+
+# ==== M2-06 Verify a decryption share ======================================================
+def verify_dec_share(i: int, c1: int, h_i: int, sh: dict):
+    """Server side. Returns (ok, e). ok only if  g^z = T1 * h_i^e  AND  c1^z = T2 * d^e  (mod p)."""
+    try:
+        d, T1, T2, z = (_unhex(sh[k]) for k in ("d", "T1", "T2", "z"))
+    except (KeyError, ValueError, TypeError):
+        return False, None
+    if not all(is_valid_element(x) for x in (d, T1, T2)) or not 0 <= z < q:
+        return False, None
+    e = H("dec", i, c1, h_i, d, T1, T2)
+    ok1 = pow(g, z, p) == T1 * pow(h_i, e, p) % p
+    ok2 = pow(c1, z, p) == T2 * pow(d, e, p) % p
+    return ok1 and ok2, e
