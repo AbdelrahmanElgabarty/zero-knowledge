@@ -1,7 +1,8 @@
-# Wire protocol (Milestone 1)
+# Wire protocol (Milestones 1 and 2)
 
-Everything here is what `treasury/member.py` sends and what `treasury/server.py`
-answers. The server listens on `127.0.0.1:5050`.
+Everything here is what the clients (`treasury/member.py`, and in Milestone 2 the
+founder) send and what `treasury/server.py` answers. The server listens on
+`127.0.0.1:5050`.
 
 ## Conventions
 
@@ -32,14 +33,27 @@ signed by the founder over the other four fields.
 
 - Step 2 `sig` is the server's signature over `["hs-server", GROUP, name, X, Y]`.
 - Step 3 `sig` is the member's signature over `["hs-member", GROUP, name, X, Y]`.
-- `name` is the member name in the member's certificate (`M1`, `M2`, ...).
+- `name` is the name in the client's certificate: a member (`M1`, `M2`, ...) or
+  `founder`.
 
 The server refuses (closes the connection, no reply) if the member certificate
 has a bad founder signature, the wrong group, an expired date, or a name that is
-not `M<number>`, or if `X` is not a P-256 point, or if the step 3 signature is
-wrong. The member refuses if the server certificate (name `server`) or the
+neither `M<number>` nor `founder`, or if a `founder` certificate holds a
+`public_key` other than the founder's own (`founder.pub`), or if `X` is not a
+P-256 point, or if the step 3 signature is wrong. The member refuses if the server certificate (name `server`) or the
 step 2 signature is bad. Each side's ephemeral private key is erased after the
 shared secret is derived.
+
+**The founder's connection (Milestone 2).** The founder issues a certificate
+named `founder` to itself: same fields and signature as every other certificate,
+`public_key` is the founder's own public key. It then runs the same handshake and
+uses the same encrypted frames as a member. A founder session may only send
+`upload-commitments` (and later `upload-vault`). The founder does not register or
+log in and cannot send signed requests: any other op gets
+`{"op": "refused", "ok": false}` (`upload-vault`, not implemented yet, gets
+`{"op": "upload-result", "ok": false}`) and the connection stays open. A member
+session that sends `upload-commitments` or `upload-vault` gets
+`{"op": "upload-result", "ok": false}`.
 
 **Keys.** `ECDH(y, X)` then HKDF-SHA256, no salt,
 `info = "ICS505|" + GROUP + "|channel|" + SHA256(canonical(["hs", GROUP, name, X, Y]))`,
@@ -101,9 +115,10 @@ server -> {"op": "request-result", "ok": true|false}
 There is no envelope: the encrypted message is the request itself, e.g.
 `{"op": "spend", "seq": 1, "body": {"amount": 50, "reason": "pizza"}, "sig": "<hex>"}`.
 The server treats any `op` that is not a control op (`register`, `login-interactive`,
-`login-proof`, `login-noninteractive-start`, `login-noninteractive-proof`) as a request.
-Those five names are reserved: a message with one of them is that control message and
-is never a request (`treasury/requests.py` `CONTROL_OPS`; `send_request` refuses them).
+`login-proof`, `login-noninteractive-start`, `login-noninteractive-proof`, and the
+Milestone 2 upload ops `upload-commitments`, `upload-vault`) as a request.
+A message with one of these names is never a request. The five Milestone 1 names are
+also listed in `treasury/requests.py` `CONTROL_OPS`, and `send_request` refuses them.
 A request with an unknown `op` is not an error frame: it gets the same checks and
 `ok: false` if it fails them (for example when the member has not logged in).
 
@@ -115,6 +130,48 @@ request that carries `group` or `name` fields is refused. The server accepts
 only if the member logged in on this connection, the signature is valid, and
 `seq` is greater than the last accepted `seq` for that member. Accepted requests
 are appended to the ledger.
+
+### upload-commitments (founder session only)
+
+```
+founder -> {"op": "upload-commitments", "t": <int>, "n": <int>,
+            "C": ["<hex C_0>", ..., "<hex C_(t-1)>"], "sig": "<hex>"}
+server  -> {"op": "upload-result", "ok": true|false}
+```
+
+`C_k = g^(a_k) mod p` (`a_0 = s`). `sig` is the founder's ECDSA P-256 signature
+(SHA-256) over the canonical bytes of
+`["commitments", GROUP, t, n, ["<hex C_0>", ...]]`. `GROUP` is signed but not
+sent. The hex strings are signed exactly as sent; each `C_k` must be lowercase
+hex without `0x` and without leading zeros (`format(C_k, "x")`).
+
+The server stores the upload only if all of these hold; otherwise `ok: false`,
+nothing changes and the reason is logged:
+
+- `t` and `n` are integers with `1 <= t <= n`;
+- `C` is a list of exactly `t` hex strings;
+- `sig` verifies with the founder's public key;
+- every `C_k` is a valid group element (`1 < C_k < p`, `C_k^q mod p == 1`).
+
+Commitments are accepted once, and kept in memory only. A later valid upload with
+a different `t`, `n` or `C` gets `ok: false` and is logged. A later valid upload
+with the same `t`, `n` and `C` gets `ok: true` (so the founder may repeat an
+upload whose reply was lost); the stored copy, including the first `sig`, is kept.
+
+### get-commitments (logged-in member, signed request)
+
+```
+member -> {"op": "get-commitments", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "commitments", "t": <int>, "n": <int>, "C": ["<hex>", ...], "sig": "<hex>"}
+server -> {"op": "commitments", "ok": false}      (request refused, or nothing uploaded yet)
+```
+
+It is a signed request like any other after login (Milestone 1, "Signed requests";
+Milestone 2 uses them for every message): same transcript, same `seq` rule, and an
+accepted one is added to the ledger. Only the reply differs. `t`, `n`, `C` and
+`sig` are exactly as uploaded, so each member verifies the founder's signature
+itself with `founder.pub` over `["commitments", GROUP, t, n, C]`. A successful
+reply has no `ok` field. `seq` is used up even when nothing is uploaded yet.
 
 ### Closing
 
