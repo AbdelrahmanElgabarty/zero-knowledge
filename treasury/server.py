@@ -2,7 +2,7 @@
 (Milestone 1), the founder's signed commitments and vault, and the members'
 requests to open the vault with their decryption shares (Milestone 2).
 
-    python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce]
+    python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce|no-proof]
 
 One thread per connection. The first frame decides what the connection is:
 
@@ -48,8 +48,9 @@ from .vault import open_vault
 # The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
 # "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
 NO_ENCRYPTION = "no-encryption"
+NO_PROOF = "no-proof"   # attack A5: a decryption share is d alone and is not checked
 SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no-nonce",
-                     NO_ENCRYPTION}
+                     NO_ENCRYPTION, NO_PROOF}
 
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
@@ -150,12 +151,13 @@ class NonceBook:
 
 @dataclass(frozen=True)
 class DecryptionShare:
-    """One member's answer in an opening. Its proof was checked before it was stored."""
+    """One member's answer in an opening. Its proof was checked before it was stored
+    (under --weak no-proof there is no proof and nothing is checked)."""
     i: int      # the member index, from the logged-in session name
     d: int      # d_i = c_1^(s_i) mod p
-    T1: int
-    T2: int
-    z: int
+    T1: int | None   # None under --weak no-proof: no proof was sent
+    T2: int | None
+    z: int | None
 
 
 @dataclass
@@ -670,19 +672,20 @@ class Server:
 
         if self.state.current_opening() is None:
             return refused("no opening is active")
-        if set(body) != set(SHARE_KEYS):
-            return refused("the body must have exactly the keys d, T1, T2, z")
-        values = {}
-        for key in SHARE_KEYS:
+        keys = ("d",) if self.weak == NO_PROOF else SHARE_KEYS
+        if set(body) != set(keys):
+            return refused("the body must have exactly the keys " + ", ".join(keys))
+        values = dict.fromkeys(SHARE_KEYS)
+        for key in keys:
             value = parse_hex(body[key], ELEMENT_HEX_DIGITS)
             if value is None or format(value, "x") != body[key]:
                 return refused(f"{key} is not lowercase hex without leading zeros "
                                f"(at most {ELEMENT_HEX_DIGITS} digits)")
             values[key] = value
         for key in ("d", "T1", "T2"):
-            if not is_valid_element(values[key]):
+            if key in keys and not is_valid_element(values[key]):
                 return refused(f"{key} is not a group element")
-        if values["z"] >= Q:
+        if "z" in keys and values["z"] >= Q:
             return refused("z is not below q")
         i = int(session.name[1:])  # the name is M<number>, checked in the handshake
         vault, stored = self.state.vault, self.state.commitments
@@ -691,7 +694,12 @@ class Server:
         if not 1 <= i <= stored["n"]:
             return refused(f"member {i} is not one of the n={stored['n']} members")
         h_i = verification_key(i, [int(value, 16) for value in stored["C"]], P, Q)
-        proof_ok, _ = verify_dec_share(i, int(vault["c1"], 16), h_i, body)
+        if self.weak == NO_PROOF:
+            proof_ok = True
+            self.log.warning("decryption share from %s: d=%s NO proof checked (weak no-proof)",
+                             session.name, wire_short(body["d"]))
+        else:
+            proof_ok, _ = verify_dec_share(i, int(vault["c1"], 16), h_i, body)
         if not proof_ok:
             self.log.warning("decryption share from %s: d=%s proof FAILED, rejected",
                              session.name, wire_short(body["d"]))
@@ -699,8 +707,9 @@ class Server:
         count = self.state.add_share(DecryptionShare(i, **values))
         if count is None:
             return refused("this member already has a share in this opening, the first is kept")
-        self.log.info("%s: decryption share from %s: %s -> proof OK, stored, "
-                      "shares collected: %d, t=%d", session.name, session.name, shown, count,
+        self.log.info("%s: decryption share from %s: %s -> %s, stored, "
+                      "shares collected: %d, t=%d", session.name, session.name, shown,
+                      "NO proof checked (weak)" if self.weak == NO_PROOF else "proof OK", count,
                       self.state.commitments["t"])
         t = self.state.commitments["t"]
         if count < t:
