@@ -1,4 +1,4 @@
-"""Unit tests for Milestone 2 Shamir sharing and commitments (M2-01, M2-02)."""
+"""Unit tests for Milestone 2 Shamir sharing, commitments, and parameters."""
 import itertools
 import secrets
 import unittest
@@ -6,6 +6,7 @@ import unittest
 from treasury.config import G, P, Q
 from treasury.sharing import (
     evaluate_polynomial,
+    lagrange_coefficient,
     make_commitments,
     make_shares,
     vault_public_key,
@@ -97,6 +98,7 @@ class CommitmentsAndVerificationKeysTests(unittest.TestCase):
                 for i, s_i in enumerate(shares, start=1):
                     self.assertEqual(pow(G, s_i, P), verification_key(i, commitments, P, Q))
 
+
 class VerifyShareTests(unittest.TestCase):
     def test_valid_share_accepted_and_tampered_share_rejected(self):
         secret = 1 + secrets.randbelow(Q - 1)
@@ -117,6 +119,28 @@ class VerifyShareTests(unittest.TestCase):
         self.assertFalse(verify_share(shares[0], 0, commitments, P, Q, G))
         self.assertFalse(verify_share(shares[0], 1, [], P, Q, G))
         self.assertFalse(verify_share(shares[0], 1, [1, commitments[1], commitments[2]], P, Q, G))
+
+
+class ParameterizedThresholdTests(unittest.TestCase):
+    def test_other_t_and_n_with_real_lagrange_and_verify_share(self):
+        for t, n in [(1, 3), (2, 4), (3, 5), (4, 5), (5, 5)]:
+            with self.subTest(t=t, n=n):
+                secret = 1 + secrets.randbelow(Q - 1)
+                coeffs, shares = make_shares(secret, t=t, n=n, q=Q)
+                commitments = make_commitments(coeffs, P, G)
+                self.assertEqual(len(commitments), t)
+                self.assertEqual(len(shares), n)
+                for i, s_i in enumerate(shares, start=1):
+                    self.assertTrue(verify_share(s_i, i, commitments, P, Q, G))
+                # Any subset of size t recovers s using real lagrange_coefficient
+                for subset in itertools.combinations(range(1, n + 1), t):
+                    selected = list(subset)
+                    recovered = sum(
+                        lagrange_coefficient(i, selected, Q) * shares[i - 1]
+                        for i in selected
+                    ) % Q
+                    self.assertEqual(recovered, secret)
+
 
 if __name__ == "__main__":
     unittest.main()
