@@ -688,6 +688,8 @@ class Server:
         vault, stored = self.state.vault, self.state.commitments
         if vault is None or stored is None:
             return refused("no vault or commitments are stored")
+        if not 1 <= i <= stored["n"]:
+            return refused(f"member {i} is not one of the n={stored['n']} members")
         h_i = verification_key(i, [int(value, 16) for value in stored["C"]], P, Q)
         proof_ok, _ = verify_dec_share(i, int(vault["c1"], 16), h_i, body)
         if not proof_ok:
@@ -700,7 +702,11 @@ class Server:
         self.log.info("%s: decryption share from %s: %s -> proof OK, stored, "
                       "shares collected: %d, t=%d", session.name, session.name, shown, count,
                       self.state.commitments["t"])
-        if count == self.state.commitments["t"]:
+        t = self.state.commitments["t"]
+        if count < t:
+            self.log.info("opening: %d of t=%d shares, fewer than t: the vault stays closed",
+                          count, t)
+        elif count == t:
             self.combine_and_open()
         return True
 

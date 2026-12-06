@@ -6,7 +6,7 @@ from treasury.encoding import to_hex
 from treasury.vault import new_vault
 
 from tests.test_server_commitments import ACCEPTED
-from tests.test_server_opening import OK, OpeningTestCase
+from tests.test_server_opening import NOT_OK, OK, OpeningTestCase
 
 PLAINTEXT = b"club reserve code 4921\n"
 
@@ -50,6 +50,27 @@ class OpeningWithSharesTests(CombineTestCase):
         self.open_with([1, 3])
         self.assertEqual(self.opened_lines(), [])
         self.assertEqual(self.lines("did NOT open"), [])
+        self.assertEqual(self.lines("fewer than t")[-1],
+                         "opening: 2 of t=3 shares, fewer than t: the vault stays closed")
+
+    def test_fewer_than_t_for_other_t(self):
+        self.setup_treasury(4, 5)
+        self.open_with([1, 2, 3])
+        self.assertEqual(self.opened_lines(), [])
+        self.assertEqual(self.lines("fewer than t")[-1],
+                         "opening: 3 of t=4 shares, fewer than t: the vault stays closed")
+        fourth = self.logged_in_member("M5")
+        self.assertEqual(self.share(fourth, self.answer_body(5)), OK)
+        self.assertEqual(len(self.opened_lines()), 1)
+
+    def test_a_member_outside_1_to_n_is_refused(self):
+        self.setup_treasury(2, 4)
+        self.peers = {}
+        peer = self.logged_in_member("M5")
+        self.assertEqual(self.open(peer), OK)
+        self.assertEqual(self.share(peer, self.answer_body(1)), NOT_OK)
+        self.assertEqual(self.stored(), [])
+        self.assertIn("member 5 is not one of the n=4 members", self.log_text())
 
     def test_a_fourth_share_does_not_open_it_again(self):
         self.setup_treasury()
