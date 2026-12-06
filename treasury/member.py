@@ -5,6 +5,7 @@ One program, run as M1..M5:
 
     python -m treasury.member --name M1 --login both --spend 50 --reason pizza
     python -m treasury.member --name M1 --login interactive --share-check
+    python -m treasury.member --name M1 --login interactive --open
 
 The messages inside the channel follow docs/WIRE_PROTOCOL.md.
 """
@@ -500,6 +501,25 @@ class MemberClient:
                        self.identity.name)
         return False
 
+    # --- Milestone 2: asking for the vault to be opened ----------------------
+
+    def request_opening(self) -> bool:
+        """Send the signed request to open the vault (M2 build 5): the op "open" with an
+        empty body, signed over ["request", GROUP, name, seq, "open", {}] with the next
+        seq. True if the server accepted it and started a new opening.
+
+        A member whose share check failed refuses to take part, so it sends nothing."""
+        name = self.identity.name
+        if self.store.refuses_openings:
+            self.log.error("open %s: not sent: %s refuses to take part in any opening "
+                           "(its share check failed)", name, name)
+            return False
+        ok = self.send_request("open", {})
+        self.log.info("open %s: signed request to open the vault, seq %d -> %s", name,
+                      self._last_seq, "ACCEPTED, the server started a new opening" if ok else
+                      "REJECTED (not logged in, or no vault or commitments on the server)")
+        return ok
+
     def _parse_or_close(self, message: dict, key: str) -> int:
         try:
             return parse_hex(message, key, CHALLENGE_BITS)
@@ -547,6 +567,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="after login, fetch the founder's commitments and check our share "
                              "g^(s_i) = h_i; if it fails, complain and refuse to take part in openings")
     parser.add_argument("--share-file", type=Path, help=f"default: runtime/<name>/{SHARE_FILE}")
+    parser.add_argument("--open", action="store_true",
+                        help="after login, send a signed request to open the vault")
     parser.add_argument("--keygen", action="store_true",
                         help="create this member's own P-256 key pair in runtime/<name>/ and exit "
                              "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
@@ -562,6 +584,8 @@ def run(client: MemberClient, args: argparse.Namespace, share: Share | None = No
     if args.login in ("noninteractive", "both") and not client.login_noninteractive():
         return False
     if getattr(args, "share_check", False) and not client.check_share(share):
+        return False
+    if getattr(args, "open", False) and not client.request_opening():
         return False
     if args.spend is not None:
         return client.send_request("spend", {"amount": args.spend, "reason": args.reason})
