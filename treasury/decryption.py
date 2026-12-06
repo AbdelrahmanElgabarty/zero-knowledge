@@ -50,3 +50,14 @@ def verify_dec_share(i: int, c1: int, h_i: int, sh: dict):
     ok1 = pow(g, z, p) == T1 * pow(h_i, e, p) % p
     ok2 = pow(c1, z, p) == T2 * pow(d, e, p) % p
     return ok1 and ok2, e
+
+# ==== M2-07 Combine shares =================================================================
+def combine(c2: int, ds: dict, S) -> int:
+    """ds maps member index -> d_i (int). D = product of d_i^lambda_i mod p; m = c2 * D^(-1) mod p."""
+    from treasury.sharing import lagrange_coefficient   # M2-04
+    S = sorted(S)
+    D = 1
+    for i in S:
+        D = D * pow(ds[i], lagrange_coefficient(i, S, q), p) % p
+    return c2 * pow(D, -1, p) % p
+ 
