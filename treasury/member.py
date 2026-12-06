@@ -52,7 +52,9 @@ UNSIGNED_HANDSHAKE = "unsigned-handshake"
 NO_ENCRYPTION = "no-encryption"
 # Attack A5 (M2): d_i is sent without the proof T_1, T_2, z.
 NO_PROOF = "no-proof"
-MEMBER_WEAKNESSES = {UNSIGNED_HANDSHAKE, NO_ENCRYPTION, NO_PROOF}
+# Attack A6 (M2): the share check g^(s_i) = h_i is skipped, so a bad share goes unnoticed.
+NO_SHARE_CHECK = "no-share-check"
+MEMBER_WEAKNESSES = {UNSIGNED_HANDSHAKE, NO_ENCRYPTION, NO_PROOF, NO_SHARE_CHECK}
 
 CHALLENGE_BITS = 128
 ELEMENT_HEX_DIGITS = 512  # a group element mod the 2048-bit p
@@ -489,9 +491,18 @@ class MemberClient:
     def check_share(self, share: Share) -> bool:
         """g^(s_i) = h_i = C_0 * C_1^i * ... * C_(t-1)^(i^(t-1)) mod p (M2 build 3).
         If it fails: send a signed complaint and refuse to take part in any opening.
-        Returns True if the share is good."""
+        Returns True if the share is good.
+
+        Under --weak no-share-check (attack A6) verify_share is not called: only h_i is
+        computed (the proof of a decryption share needs it), and True is returned."""
         t, n, commitments = self.get_commitments()
         i, p, q, g = share.index, config.p, config.q, config.g
+        if self.weak == NO_SHARE_CHECK:
+            self.h_i = verification_key(i, commitments, p, q)
+            self.log.warning("share check %s: SKIPPED (weak no-share-check): s_%d is used "
+                             "without comparing g^s_%d with h_%d=%s (t=%d n=%d)",
+                             self.identity.name, i, i, i, short(self.h_i), t, n)
+            return True
         ok = i <= n and verify_share(share.value, i, commitments, p, q, g)
         g_s = pow(g, share.value, p)
         h_i = verification_key(i, commitments, p, q)
