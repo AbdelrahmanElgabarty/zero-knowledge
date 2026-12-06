@@ -224,6 +224,14 @@ opening. The server answers a failed proof with `ok: false` only; it does not sa
 why, and the log line `decryption share from M3: d=... proof FAILED, rejected` (the
 Overview's example) is for the examiner.
 
+When the opening has `t` stored shares (`t` from the stored commitments), the server
+combines them: S is those `t` members, `lambda_i` are the Lagrange coefficients mod `q`,
+`D = product of d_i^(lambda_i) mod p`, `m = c_2 * D^(-1) mod p`. It derives the file key
+from `m` and decrypts the stored vault. No reply carries the result: the server logs
+`S`, `m` and the plaintext hash as 8 hex digits and the plaintext size, never `m` or the
+file in full. If the vault does not decrypt, the log says so and the opening stays as it
+is. Shares after the `t`-th are stored but do not open it again.
+
 ### Closing
 
 Any frame the server cannot read (bad JSON, no string `op`, bad counter, bad tag)

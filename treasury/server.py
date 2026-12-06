@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -37,12 +37,13 @@ from .config import (
     program_dir, validate_group,
 )
 from .encoding import H, canonical_json, is_valid_element, sha256, short, short_sig
-from .decryption import verify_dec_share
+from .decryption import combine, verify_dec_share
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
 from .requests import verify_request
 from .sharing import verification_key
+from .vault import open_vault
 
 # The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
 # "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
@@ -699,7 +700,26 @@ class Server:
         self.log.info("%s: decryption share from %s: %s -> proof OK, stored, "
                       "shares collected: %d, t=%d", session.name, session.name, shown, count,
                       self.state.commitments["t"])
+        if count == self.state.commitments["t"]:
+            self.combine_and_open()
         return True
+
+    def combine_and_open(self) -> None:
+        """The current opening has just reached t accepted shares: S is those t members.
+        Combine their d_i into m, derive the file key and decrypt the vault."""
+        opening = self.state.current_opening()
+        S = sorted(opening.shares)
+        m = combine(int(self.state.vault["c2"], 16),
+                    {i: share.d for i, share in opening.shares.items()}, S)
+        try:
+            plaintext = open_vault(m, bytes.fromhex(self.state.vault["file"]))
+        except InvalidTag:
+            self.log.warning("opening with S=%s: m=%s, the vault did NOT open (some d_i is "
+                             "not c_1^(s_i); the shares in S were accepted)", S, short(m))
+            return
+        self.log.info("opening with S=%s: lambda_i, D and m=%s computed, file key derived, "
+                      "vault opened: %d bytes, sha256=%s", S, short(m), len(plaintext),
+                      short(sha256(plaintext)))
 
     def log_complaint(self, session: Session, sig: str) -> None:
         """One line for an accepted complaint. The member is the logged-in one;
