@@ -1,8 +1,10 @@
-"""Milestone 1 member: signed handshake, encrypted channel, login, signed requests.
+"""Treasury member: signed handshake, encrypted channel, login, signed requests
+(Milestone 1), and the check of its own share of the vault key (Milestone 2).
 
 One program, run as M1..M5:
 
     python -m treasury.member --name M1 --login both --spend 50 --reason pizza
+    python -m treasury.member --name M1 --login interactive --share-check
 
 The messages inside the channel follow docs/WIRE_PROTOCOL.md.
 """
@@ -30,6 +32,7 @@ from .config import (
     WEAKNESS_NAMES, program_dir, validate_group,
 )
 from .encoding import H, canonical_json, sha256, short_sig
+from .founder import SHARE_FILE
 from .framing import ProtocolError, recv_json, send_json
 from .logging_utils import get_logger
 from .login import (
@@ -37,6 +40,7 @@ from .login import (
     make_noninteractive_response, register_login_secret,
 )
 from .requests import CONTROL_OPS, sign_request
+from .sharing import verification_key, verify_share
 
 # p, q, g (founder role) and send_bytes/recv_bytes (server role) are not on
 # develop yet, so they are looked up in their modules when they are used.
@@ -46,6 +50,7 @@ NO_ENCRYPTION = "no-encryption"
 MEMBER_WEAKNESSES = {UNSIGNED_HANDSHAKE, NO_ENCRYPTION}
 
 CHALLENGE_BITS = 128
+ELEMENT_HEX_DIGITS = 512  # a group element mod the 2048-bit p
 _LOWER_HEX = re.compile(r"[0-9a-f]+")
 
 
@@ -139,15 +144,49 @@ def _replace_with_retry(source: Path, target: Path) -> None:
             time.sleep(REPLACE_WAIT_SECONDS)
 
 
+@dataclass
+class Share:
+    """This member's share s_i = f(i) of the vault key, from the founder's file."""
+    index: int
+    value: int
+
+
+def member_index(name: str) -> int:
+    """i for member Mi."""
+    match = re.fullmatch(r"M([1-9][0-9]*)", name)
+    if match is None:
+        raise ValueError(f"{name!r} is not a member name")
+    return int(match.group(1))
+
+
+def load_share(path: Path, name: str) -> Share:
+    """Read the share file founder.py wrote for this member (runtime/<name>/share.json):
+    {"group", "index", "name", "share": lowercase hex}. The file must be this
+    member's own: its group, name and index are checked."""
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} does not hold a share")
+    index = member_index(name)
+    if value.get("group") != GROUP:
+        raise ValueError(f"{path} is for group {value.get('group')!r}, not {GROUP}")
+    if value.get("name") != name or value.get("index") != index:
+        raise ValueError(f"{path} is the share of {value.get('name')!r}, not {name}")
+    share = value.get("share")
+    if not isinstance(share, str) or not _LOWER_HEX.fullmatch(share):
+        raise ValueError(f"{path} does not hold the share as lowercase hex")
+    return Share(index=index, value=int(share, 16))
+
+
 class MemberStore:
     """The member's private files: login.secret (x_M) and member_state.json
-    (whether registration succeeded, and the last request number used)."""
+    (whether registration succeeded, the last request number used, and whether
+    the member refuses to take part in openings because its share check failed)."""
 
     def __init__(self, directory: Path, name: str):
         self.name = name
         self._secret_path = directory / "login.secret"
         self._state_path = directory / "member_state.json"
-        self._state = {"registered": False, "seq": 0}
+        self._state = {"registered": False, "seq": 0, "refuses_openings": False}
         if self._state_path.exists():
             self._state.update(json.loads(self._state_path.read_text(encoding="utf-8")))
         self.x_M, self.X_M = self._load_or_create_secret()
@@ -179,6 +218,16 @@ class MemberStore:
         self._state["seq"] += 1
         _write_private(self._state_path, self._state)
         return self._state["seq"]
+
+    @property
+    def refuses_openings(self) -> bool:
+        """True once a share check failed: the member then takes no part in any opening."""
+        return self._state["refuses_openings"] is True
+
+    def refuse_openings(self) -> None:
+        if not self.refuses_openings:
+            self._state["refuses_openings"] = True
+            _write_private(self._state_path, self._state)
 
 
 # --- handshake ---------------------------------------------------------------
@@ -386,17 +435,70 @@ class MemberClient:
 
     def send_request(self, op: str, body: dict) -> bool:
         """Sign and send one request; True if the server accepted it."""
+        result = self._signed_request(op, body, "request-result")
+        ok = result.get("ok") is True
+        self.log.info("request %s seq %d %s: %s by the server", self.identity.name,
+                      self._last_seq, op, "accepted" if ok else "REJECTED")
+        return ok
+
+    def _signed_request(self, op: str, body: dict, expected_op: str) -> dict:
+        """Sign one request ({op, seq, body, sig}), send it, return the reply."""
         if op in CONTROL_OPS:
             raise MemberError(f"op {op!r} is reserved for a control message, not a request")
-        seq = self.store.next_seq()
+        seq = self._last_seq = self.store.next_seq()
         request = sign_request(self.identity.private_key, GROUP, self.identity.name, seq, op, body)
         self.log.info("request %s seq %d %s %s: sending, sig=%s", self.identity.name, seq, op,
                       json.dumps(body), short_sig(request["sig"]))
-        result = self._exchange(request, "request-result")
-        ok = result.get("ok") is True
-        self.log.info("request %s seq %d %s: %s by the server", self.identity.name, seq, op,
-                      "accepted" if ok else "REJECTED")
-        return ok
+        return self._exchange(request, expected_op)
+
+    # --- Milestone 2: the share check ----------------------------------------
+
+    def get_commitments(self) -> tuple[int, int, list[int]]:
+        """Fetch (t, n, [C_0, ..., C_(t-1)]) with a signed get-commitments request
+        and check the founder's signature over ["commitments", GROUP, t, n, C]
+        with founder.pub. Raises MemberError if they are missing or not the founder's."""
+        reply = self._signed_request("get-commitments", {}, "commitments")
+        name = self.identity.name
+        if reply.get("ok") is False:
+            raise MemberError("the server has no commitments (or refused the request)")
+        t, n, values, sig = reply.get("t"), reply.get("n"), reply.get("C"), reply.get("sig")
+        well_formed = (type(t) is int and type(n) is int and 1 <= t <= n
+                       and isinstance(values, list) and len(values) == t
+                       and all(isinstance(c, str) and _LOWER_HEX.fullmatch(c)
+                               and not c.startswith("0") and len(c) <= ELEMENT_HEX_DIGITS
+                               for c in values)
+                       and isinstance(sig, str))
+        if not well_formed:
+            self.close()
+            raise MemberError(f"server sent malformed commitments: {describe(reply)}")
+        if not _signature_ok(self.identity.founder_public_key,
+                             ["commitments", GROUP, t, n, values], sig):
+            self.close()
+            raise MemberError(f"the founder's signature on the commitments is INVALID: "
+                              f"sig={short_sig(sig)}")
+        self.log.info("commitments %s: received t=%d n=%d C=[%s], founder signature OK sig=%s",
+                      name, t, n, " ".join(short(c) for c in values), short_sig(sig))
+        return t, n, [int(c, 16) for c in values]
+
+    def check_share(self, share: Share) -> bool:
+        """g^(s_i) = h_i = C_0 * C_1^i * ... * C_(t-1)^(i^(t-1)) mod p (M2 build 3).
+        If it fails: send a signed complaint and refuse to take part in any opening.
+        Returns True if the share is good."""
+        t, n, commitments = self.get_commitments()
+        i, p, q, g = share.index, config.p, config.q, config.g
+        ok = i <= n and verify_share(share.value, i, commitments, p, q, g)
+        g_s = pow(g, share.value, p)
+        h_i = verification_key(i, commitments, p, q)
+        self.log.info("share check %s: g^s_%d=%s h_%d=%s (t=%d n=%d): %s", self.identity.name,
+                      i, short(g_s), i, short(h_i), t, n, "OK" if ok else "FAILED")
+        if ok:
+            return True
+        self.store.refuse_openings()  # recorded first: the refusal holds even if the complaint is lost
+        complained = self.send_request("complaint", {})
+        self.log.error("share check %s FAILED: complaint %s; %s refuses to take part in any opening",
+                       self.identity.name, "sent and accepted" if complained else "REJECTED by the server",
+                       self.identity.name)
+        return False
 
     def _parse_or_close(self, message: dict, key: str) -> int:
         try:
@@ -441,19 +543,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--private-key", type=Path, help="default: runtime/<name>/private_key.pem")
     parser.add_argument("--certificate", type=Path, help="default: runtime/<name>/cert.json")
     parser.add_argument("--founder-pub", type=Path, help="default: runtime/<name>/founder.pub")
+    parser.add_argument("--share-check", action="store_true",
+                        help="after login, fetch the founder's commitments and check our share "
+                             "g^(s_i) = h_i; if it fails, complain and refuse to take part in openings")
+    parser.add_argument("--share-file", type=Path, help=f"default: runtime/<name>/{SHARE_FILE}")
     parser.add_argument("--keygen", action="store_true",
                         help="create this member's own P-256 key pair in runtime/<name>/ and exit "
                              "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
     return parser
 
 
-def run(client: MemberClient, args: argparse.Namespace) -> bool:
+def run(client: MemberClient, args: argparse.Namespace, share: Share | None = None) -> bool:
     """Everything one invocation does on its connection; True if all accepted."""
     if args.register or not client.store.registered:
         client.register()  # if refused, the login below shows whether our X_M is the stored one
     if args.login in ("interactive", "both") and not client.login_interactive():
         return False
     if args.login in ("noninteractive", "both") and not client.login_noninteractive():
+        return False
+    if getattr(args, "share_check", False) and not client.check_share(share):
         return False
     if args.spend is not None:
         return client.send_request("spend", {"amount": args.spend, "reason": args.reason})
@@ -493,10 +601,17 @@ def main() -> None:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         log.error("cannot load key material (%s); the founder must issue it first", exc)
         raise SystemExit(1) from exc
+    share = None
+    if args.share_check:
+        try:
+            share = load_share(args.share_file or directory / SHARE_FILE, args.name)
+        except (OSError, ValueError) as exc:
+            log.error("cannot load our share (%s); the founder must run --vault first", exc)
+            raise SystemExit(1) from exc
 
     try:
         with MemberClient(identity, store, args.host, args.port, log, args.weak) as client:
-            ok = run(client, args)
+            ok = run(client, args, share)
     except HandshakeError as exc:
         log.error("handshake FAILED: %s", exc)
         raise SystemExit(1) from exc
