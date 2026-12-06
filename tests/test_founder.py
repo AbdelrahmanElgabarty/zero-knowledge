@@ -431,6 +431,66 @@ class FounderVaultTests(InTempRuntime):
                 D = (D * pow(d_i, lam, P)) % P
             m = (c2 * pow(D, -1, P)) % P
             self.assertEqual(open_vault(m, blob), plaintext)
-            
+
+class FounderEraseSecretsTests(InTempRuntime):
+    def test_run_vault_setup_erases_all_five_secrets_from_memory_and_disk(self):
+        import threading
+        from treasury import vault
+        from treasury.encoding import to_hex
+
+        certs.create_own_key_pair(program_dir("server"))
+        for i in range(1, 6):
+            certs.create_own_key_pair(program_dir(f"M{i}"))
+        log = Log()
+        founder_key = founder.founder_key_pair(log)
+        self.assertTrue(founder.issue_certificates(founder_key, 5, "2099-12-31", log))
+
+        server_log = Log()
+        srv_identity = server.load_identity(
+            program_dir("server"), program_dir("server") / "founder.pub")
+        srv = server.Server(srv_identity, server_log, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.close)
+
+        captured_coeffs_ref = []
+        captured_secrets_hex = []
+        real_distribute = founder.distribute_shares
+        real_new_vault = founder.new_vault
+        real_randbelow = vault.secrets.randbelow
+
+        def spy_distribute(t, n, logger):
+            coeffs = real_distribute(t, n, logger)
+            captured_coeffs_ref.append(coeffs)
+            captured_secrets_hex.extend(to_hex(c) for c in coeffs)
+            return coeffs
+
+        def spy_randbelow(upper):
+            val = real_randbelow(upper)
+            captured_secrets_hex.append(to_hex(val + 1))  # u and r are randbelow(q - 1) + 1
+            return val
+
+        def spy_new_vault(h, plaintext):
+            with mock.patch.object(vault.secrets, "randbelow", side_effect=spy_randbelow):
+                return real_new_vault(h, plaintext)
+
+        with mock.patch.object(founder, "distribute_shares", side_effect=spy_distribute), \
+                mock.patch.object(founder, "new_vault", side_effect=spy_new_vault):
+            founder.run_vault_setup(
+                founder_key, 3, 5, "127.0.0.1", srv.port, b"secret-doc", log)
+
+        # In-memory polynomial coefficients list was overwritten and cleared
+        self.assertEqual(captured_coeffs_ref[0], [])
+        self.assertIn("erased setup secrets", log.text())
+
+        # None of s, a_1, a_2, u, r exist in logs or any file under runtime/
+        self.assertEqual(len(captured_secrets_hex), 5)
+        for secret_hex in captured_secrets_hex:
+            self.assertNotIn(secret_hex, log.text())
+            self.assertNotIn(secret_hex, server_log.text())
+            for file_path in pathlib.Path("runtime").rglob("*"):
+                if file_path.is_file():
+                    content = file_path.read_text(encoding="utf-8", errors="ignore")
+                    self.assertNotIn(secret_hex, content)
+
 if __name__ == "__main__":
     unittest.main()
