@@ -340,6 +340,7 @@ class MemberClient:
         self.port = port
         self.log = log
         self.weak = weak
+        self.cheat = False  # attack A5: send d_i * g instead of d_i (--cheat <our name>)
         self.sock: socket.socket | None = None
         self.channel: SecureChannel | None = None
 
@@ -571,6 +572,8 @@ class MemberClient:
         except ValueError as exc:  # c1 is not a group element
             self.close()
             raise MemberError(str(exc)) from exc
+        if self.cheat:  # the proof was made for the true d_i, so it no longer fits
+            body["d"] = format(self._cheat(int(body["d"], 16)), "x")
         ok = self._signed_request("decryption-share", body, "request-result").get("ok") is True
         self.log.info("decryption share %s: c1=%s h_%d=%s d=%s T1=%s T2=%s z=%s -> %s", name,
                       short(c1), i, short(self.h_i), short(body["d"]), short(body["T1"]),
@@ -586,6 +589,8 @@ class MemberClient:
             self.close()
             raise MemberError("c1 is not a group element")
         d = pow(c1, share.value, config.p)
+        if self.cheat:
+            d = self._cheat(d)
         body = {"d": format(d, "x")}
         self.log.warning("decryption share %s: weak no-proof: d=%s sent WITHOUT a proof "
                          "(no T1, T2, z)", name, short(d))
@@ -595,6 +600,14 @@ class MemberClient:
                       "ACCEPTED and stored" if ok else
                       "REJECTED (no opening active, already sent, or the server wants a proof)")
         return ok
+
+    def _cheat(self, d: int) -> int:
+        """Attack A5: the value sent in place of d_i = c_1^(s_i) is d_i * g mod p."""
+        wrong = d * config.g % config.p
+        self.log.warning("decryption share %s: CHEATING (--cheat): sending d=%s = d_%s * g "
+                         "instead of the true d_%s=%s", self.identity.name, short(wrong),
+                         self.identity.name[1:], self.identity.name[1:], short(d))
+        return wrong
 
     def _parse_or_close(self, message: dict, key: str) -> int:
         try:
@@ -651,6 +664,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="agree to the running opening: check our share, then send "
                              "d_i = c_1^(s_i) with its proof (d_i alone under --weak no-proof; "
                              "running with this option is how the member agrees)")
+    parser.add_argument("--cheat", metavar="NAME",
+                        help="attack A5 demo: if NAME is this member (e.g. --cheat M3 with "
+                             "--name M3), --send-share sends d_i * g mod p instead of d_i")
     parser.add_argument("--keygen", action="store_true",
                         help="create this member's own P-256 key pair in runtime/<name>/ and exit "
                              "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
@@ -691,6 +707,9 @@ def main() -> None:
     args = parser.parse_args()
     if not re.fullmatch(r"M[1-9][0-9]*", args.name):
         parser.error("--name must be M1, M2, ...")
+    if args.cheat is not None and args.cheat != args.name:
+        parser.error(f"--cheat {args.cheat} names another member: only the member that cheats "
+                     f"gets it (--name {args.cheat} --cheat {args.cheat})")
     validate_group()
     log = get_logger(args.name)
     if args.weak in MEMBER_WEAKNESSES:
@@ -721,6 +740,7 @@ def main() -> None:
 
     try:
         with MemberClient(identity, store, args.host, args.port, log, args.weak) as client:
+            client.cheat = args.cheat == args.name
             ok = run(client, args, share)
     except HandshakeError as exc:
         log.error("handshake FAILED: %s", exc)
