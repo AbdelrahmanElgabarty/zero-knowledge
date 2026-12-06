@@ -33,7 +33,7 @@ from .config import (
     GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
     WEAKNESS_NAMES, program_dir, validate_group,
 )
-from .encoding import H, canonical_json, sha256, short_sig
+from .encoding import H, canonical_json, is_valid_element, sha256, short_sig
 from .decryption import make_dec_share
 from .founder import SHARE_FILE, verify_vault_signature
 from .framing import ProtocolError, recv_json, send_json
@@ -50,7 +50,9 @@ from .sharing import verification_key, verify_share
 UNSIGNED_HANDSHAKE = "unsigned-handshake"
 # Required for capture 1 but not (yet) listed in config.WEAKNESS_NAMES.
 NO_ENCRYPTION = "no-encryption"
-MEMBER_WEAKNESSES = {UNSIGNED_HANDSHAKE, NO_ENCRYPTION}
+# Attack A5 (M2): d_i is sent without the proof T_1, T_2, z.
+NO_PROOF = "no-proof"
+MEMBER_WEAKNESSES = {UNSIGNED_HANDSHAKE, NO_ENCRYPTION, NO_PROOF}
 
 CHALLENGE_BITS = 128
 ELEMENT_HEX_DIGITS = 512  # a group element mod the 2048-bit p
@@ -562,6 +564,8 @@ class MemberClient:
         if not self.check_share(share):
             return False
         c1 = self.get_vault_c1()
+        if self.weak == NO_PROOF:
+            return self._send_share_without_proof(share, c1)
         try:
             body = make_dec_share(i, share.value, c1, self.h_i)
         except ValueError as exc:  # c1 is not a group element
@@ -573,6 +577,23 @@ class MemberClient:
                       short(body["T2"]), short(body["z"]),
                       "ACCEPTED, proof OK and stored" if ok else
                       "REJECTED (no opening active, already sent, or proof failed)")
+        return ok
+
+    def _send_share_without_proof(self, share: Share, c1: int) -> bool:
+        """Weak mode no-proof (attack A5): send only d_i = c_1^(s_i) mod p, body {d}."""
+        name, i = self.identity.name, share.index
+        if not is_valid_element(c1):
+            self.close()
+            raise MemberError("c1 is not a group element")
+        d = pow(c1, share.value, config.p)
+        body = {"d": format(d, "x")}
+        self.log.warning("decryption share %s: weak no-proof: d=%s sent WITHOUT a proof "
+                         "(no T1, T2, z)", name, short(d))
+        ok = self._signed_request("decryption-share", body, "request-result").get("ok") is True
+        self.log.info("decryption share %s: c1=%s h_%d=%s d=%s, no proof -> %s", name,
+                      short(c1), i, short(self.h_i), short(d),
+                      "ACCEPTED and stored" if ok else
+                      "REJECTED (no opening active, already sent, or the server wants a proof)")
         return ok
 
     def _parse_or_close(self, message: dict, key: str) -> int:
@@ -628,8 +649,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="after login, send a signed request to open the vault")
     parser.add_argument("--send-share", action="store_true",
                         help="agree to the running opening: check our share, then send "
-                             "d_i = c_1^(s_i) with its proof (running with this option is how "
-                             "the member agrees)")
+                             "d_i = c_1^(s_i) with its proof (d_i alone under --weak no-proof; "
+                             "running with this option is how the member agrees)")
     parser.add_argument("--keygen", action="store_true",
                         help="create this member's own P-256 key pair in runtime/<name>/ and exit "
                              "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
