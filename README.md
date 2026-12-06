@@ -177,3 +177,81 @@ After each capture: save the `.pcapng` into its own folder under `captures/`, th
 ```bash
 cp runtime/logs/*.log captures/<folder-name>/
 ```
+
+## Milestone 2 — The treasury key
+
+### Other values of t and n
+
+The threshold t and the number of members n are given **only to the founder** (`--t T --n N`, defaults 3 and 5). The members are M1 to Mn. The server and the members learn t and n from the founder's signed commitments, so they take no `--t` or `--n` option. Give the founder the same `--t` and `--n` in both phases.
+
+Every program runs in its own terminal, in the project folder, with the virtual environment activated.
+
+**t = 2, n = 4** (members M1 to M4):
+
+```bash
+# 1. Fresh start: delete runtime/ as in step 1 of Milestone 1.
+
+# 2. Each program creates its own key pair (server and M1 to M4 only)
+python -m treasury.server --keygen
+python -m treasury.member --name M1 --keygen
+python -m treasury.member --name M2 --keygen
+python -m treasury.member --name M3 --keygen
+python -m treasury.member --name M4 --keygen
+
+# 3. Founder phase 1: certificates for the server and M1 to M4
+python -m treasury.founder --t 2 --n 4
+
+# 4. Server: leave running
+python -m treasury.server
+
+# 5. Founder phase 2: shares, signed commitments (2 values C_0, C_1), vault, then erase
+python -m treasury.founder --vault --t 2 --n 4
+
+# 6. t - 1 = 1 member does not open the vault: M3 asks to open and sends its share
+python -m treasury.member --name M3 --login interactive --open --send-share
+
+# 7. t = 2 members open it: M2 asks for a new opening and sends its share, then M4 sends its share
+python -m treasury.member --name M2 --login interactive --open --send-share
+python -m treasury.member --name M4 --login interactive --send-share
+```
+
+**t = 4, n = 5** (members M1 to M5):
+
+```bash
+# 1. Fresh start: delete runtime/ as in step 1 of Milestone 1.
+
+# 2. Each program creates its own key pair
+python -m treasury.server --keygen
+python -m treasury.member --name M1 --keygen
+python -m treasury.member --name M2 --keygen
+python -m treasury.member --name M3 --keygen
+python -m treasury.member --name M4 --keygen
+python -m treasury.member --name M5 --keygen
+
+# 3. Founder phase 1
+python -m treasury.founder --t 4 --n 5
+
+# 4. Server: leave running
+python -m treasury.server
+
+# 5. Founder phase 2 (4 values C_0 to C_3)
+python -m treasury.founder --vault --t 4 --n 5
+
+# 6. t - 1 = 3 members do not open the vault: M1, M2, M5
+python -m treasury.member --name M1 --login interactive --open --send-share
+python -m treasury.member --name M2 --login interactive --send-share
+python -m treasury.member --name M5 --login interactive --send-share
+
+# 7. t = 4 members open it: M1 asks for a new opening, then M1, M3, M4, M5 send their shares
+python -m treasury.member --name M1 --login interactive --open --send-share
+python -m treasury.member --name M3 --login interactive --send-share
+python -m treasury.member --name M4 --login interactive --send-share
+python -m treasury.member --name M5 --login interactive --send-share
+```
+
+What to look for:
+
+- Each member's share check names the values it was given, e.g. `share check M4: g^s_4=... h_4=... (t=4 n=5): OK`.
+- With t - 1 shares, `server.log` says `opening: 3 of t=4 shares, fewer than t: the vault stays closed` after the third share, and no `vault opened` line appears.
+- A new `--open` starts a new opening and drops the earlier one: `earlier opening asked by M1 discarded with 3 shares`.
+- With t shares, `server.log` says `opening with S=[1, 3, 4, 5]: lambda_i, D and m=... computed, file key derived, vault opened: ... bytes, sha256=...`. Any t members give the same file (the same sha256).
