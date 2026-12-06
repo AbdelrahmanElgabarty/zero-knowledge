@@ -546,6 +546,70 @@ class FounderParameterizedTests(InTempRuntime):
                     D = (D * pow(d_i, lam, P)) % P
                 m = (c2 * pow(D, -1, P)) % P
                 self.assertEqual(open_vault(m, blob), plaintext)
-                
+
+class FounderA6WeakModeTests(InTempRuntime):
+    def test_weak_no_share_check_gives_only_m4_a_bad_share(self):
+        from treasury.config import G, P, Q
+        from treasury.sharing import make_commitments, verify_share
+
+        log = Log()
+        coeffs = founder.distribute_shares(t=3, n=5, log=log, weak="no-share-check")
+        commitments = make_commitments(coeffs, P, G)
+        self.assertIn("WEAK MODE: no-share-check", log.text())
+
+        for i in range(1, 6):
+            data = json.loads((program_dir(f"M{i}") / founder.SHARE_FILE).read_text())
+            ok = verify_share(int(data["share"], 16), i, commitments, P, Q, G)
+            if i == 4:
+                self.assertFalse(ok)
+            else:
+                self.assertTrue(ok)
+
+    def test_secure_mode_gives_all_members_valid_shares(self):
+        from treasury.config import G, P, Q
+        from treasury.sharing import make_commitments, verify_share
+
+        log = Log()
+        coeffs = founder.distribute_shares(t=3, n=5, log=log, weak=None)
+        commitments = make_commitments(coeffs, P, G)
+        self.assertNotIn("WEAK MODE", log.text())
+        for i in range(1, 6):
+            data = json.loads((program_dir(f"M{i}") / founder.SHARE_FILE).read_text())
+            self.assertTrue(verify_share(int(data["share"], 16), i, commitments, P, Q, G))
+
+    def test_cli_weak_no_share_check_uploads_real_commitments_and_corrupts_m4(self):
+        import threading
+        from treasury.config import G, P, Q
+        from treasury.sharing import verify_share
+
+        certs.create_own_key_pair(program_dir("server"))
+        for i in range(1, 6):
+            certs.create_own_key_pair(program_dir(f"M{i}"))
+        founder_key = founder.founder_key_pair(Log())
+        self.assertTrue(founder.issue_certificates(founder_key, 5, "2099-12-31", Log()))
+
+        server_log = Log()
+        srv_identity = server.load_identity(
+            program_dir("server"), program_dir("server") / "founder.pub")
+        srv = server.Server(srv_identity, server_log, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.close)
+
+        env = dict(os.environ, PYTHONPATH=str(REPO))
+        result = subprocess.run(
+            [sys.executable, "-m", "treasury.founder", "--vault", "--t", "3", "--n", "5",
+             "--port", str(srv.port), "--weak", "no-share-check"],
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WEAK MODE: no-share-check", result.stderr)
+
+        commitments = [int(c, 16) for c in srv.state.commitments["C"]]
+        for i in range(1, 6):
+            share_int = int(json.loads(
+                (program_dir(f"M{i}") / founder.SHARE_FILE).read_text())["share"], 16)
+            ok = verify_share(share_int, i, commitments, P, Q, G)
+            self.assertEqual(ok, i != 4)
+            
 if __name__ == "__main__":
     unittest.main()

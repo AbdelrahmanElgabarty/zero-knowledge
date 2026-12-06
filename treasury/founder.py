@@ -4,7 +4,7 @@ Phase 1 (certificates):
     python -m treasury.founder [--n N]
 
 Phase 2 (Milestone 2 vault setup, after the server is running):
-    python -m treasury.founder --vault --t T --n N [--vault-file PATH]
+    python -m treasury.founder --vault --t T --n N [--vault-file PATH] [--weak no-share-check]
 """
 import argparse
 import gc
@@ -30,6 +30,7 @@ from .vault import new_vault
 
 SHARE_FILE = "share.json"
 DEFAULT_VAULT_CONTENT = b"ICS505 Treasury Vault Secret: Club emergency reserve transfer code 4921.\n"
+NO_SHARE_CHECK = "no-share-check"
 
 
 def _write(path, data) -> None:
@@ -132,14 +133,23 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
     return True
 
 
-def distribute_shares(t: int, n: int, log) -> list[int]:
+def distribute_shares(t: int, n: int, log, weak: str | None = None) -> list[int]:
     """Pick random s in Z_q, split into n shares (threshold t), and write each
-    member's private share file runtime/Mi/share.json."""
+    member's private share file runtime/Mi/share.json.
+
+    In weak mode --weak no-share-check (bonus attack A6), M4 receives a bad
+    share (s_4 + 1 mod q) while the real polynomial coefficients are returned
+    for the commitments.
+    """
     if not (1 <= t <= n):
         raise ValueError(f"require 1 <= t <= n, got t={t}, n={n}")
     secret = 1 + secrets.randbelow(Q - 1)
     coefficients, shares = make_shares(secret, t, n, Q)
+    if weak == NO_SHARE_CHECK:
+        log.warning("WEAK MODE: no-share-check — giving M4 a bad share "
+                    "(s_4 + 1 mod q) while keeping real commitments")
     for index, share in enumerate(shares, start=1):
+        written_share = (share + 1) % Q if (weak == NO_SHARE_CHECK and index == 4) else share
         name = f"M{index}"
         folder = program_dir(name)
         folder.mkdir(parents=True, exist_ok=True)
@@ -148,7 +158,7 @@ def distribute_shares(t: int, n: int, log) -> list[int]:
             "group": GROUP,
             "index": index,
             "name": name,
-            "share": to_hex(share),
+            "share": to_hex(written_share),
         }
         _write(share_path, json.dumps(payload, indent=2))
         _protect(share_path)
@@ -253,6 +263,7 @@ def create_and_upload_vault(sock: socket.socket, founder_key, h: int,
         raise RuntimeError("server rejected upload-vault")
     return c1, c2, encrypted_file
 
+
 def _erase_int_list(values: list[int] | None) -> None:
     if values is not None:
         for idx in range(len(values)):
@@ -261,11 +272,14 @@ def _erase_int_list(values: list[int] | None) -> None:
 
 
 def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
-                    plaintext: bytes, log) -> None:
+                    plaintext: bytes, log, weak: str | None = None) -> None:
     """Full Phase 2 setup: shares -> commitments -> vault -> erase s, a_i, u, r."""
     coefficients: list[int] | None = None
     try:
-        coefficients = distribute_shares(t, n, log)
+        if weak is None:
+            coefficients = distribute_shares(t, n, log)
+        else:
+            coefficients = distribute_shares(t, n, log, weak=weak)
         with socket.create_connection((host, port),
                                       timeout=SOCKET_TIMEOUT_SECONDS) as sock:
             commitments = upload_commitments(sock, founder_key, t, n, coefficients, log)
@@ -280,6 +294,7 @@ def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
         log.info("erased setup secrets (s, a_1..a_%d, u, r); none remain in memory or on disk",
                  t - 1)
 
+
 def main():
     parser = argparse.ArgumentParser(description="Treasury founder setup")
     parser.add_argument("--t", type=int, default=DEFAULT_T)
@@ -292,6 +307,8 @@ def main():
                         help="Phase 2: generate shares, upload commitments and vault")
     parser.add_argument("--vault-file", type=Path, default=None,
                         help="optional file to encrypt into the vault")
+    parser.add_argument("--weak", choices=[NO_SHARE_CHECK], default=None,
+                        help="weak demo mode: no-share-check gives M4 a bad share (A6)")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -302,7 +319,8 @@ def main():
     founder_key = founder_key_pair(log)
     if args.vault:
         plaintext = args.vault_file.read_bytes() if args.vault_file else DEFAULT_VAULT_CONTENT
-        run_vault_setup(founder_key, args.t, args.n, args.host, args.port, plaintext, log)
+        run_vault_setup(founder_key, args.t, args.n, args.host, args.port,
+                        plaintext, log, weak=args.weak)
         return
 
     if not issue_certificates(founder_key, args.n, args.expires, log):
