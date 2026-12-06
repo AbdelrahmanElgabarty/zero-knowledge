@@ -492,5 +492,60 @@ class FounderEraseSecretsTests(InTempRuntime):
                     content = file_path.read_text(encoding="utf-8", errors="ignore")
                     self.assertNotIn(secret_hex, content)
 
+class FounderParameterizedTests(InTempRuntime):
+    def test_full_setup_and_decrypt_for_other_t_and_n(self):
+        import threading
+        from treasury.config import G, P, Q
+        from treasury.sharing import lagrange_coefficient, verify_share
+        from treasury.vault import open_vault
+
+        for t, n in [(2, 4), (4, 5)]:
+            with self.subTest(t=t, n=n):
+                if pathlib.Path("runtime").exists():
+                    shutil.rmtree("runtime")
+
+                certs.create_own_key_pair(program_dir("server"))
+                for i in range(1, n + 1):
+                    certs.create_own_key_pair(program_dir(f"M{i}"))
+                log = Log()
+                founder_key = founder.founder_key_pair(log)
+                self.assertTrue(founder.issue_certificates(founder_key, n, "2099-12-31", log))
+
+                server_log = Log()
+                srv_identity = server.load_identity(
+                    program_dir("server"), program_dir("server") / "founder.pub")
+                srv = server.Server(srv_identity, server_log, "127.0.0.1", 0)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                self.addCleanup(srv.close)
+
+                plaintext = f"Vault secret for t={t}, n={n}\n".encode("utf-8")
+                founder.run_vault_setup(
+                    founder_key, t, n, "127.0.0.1", srv.port, plaintext, log)
+
+                self.assertEqual(srv.state.commitments["t"], t)
+                self.assertEqual(srv.state.commitments["n"], n)
+                commitments = [int(c, 16) for c in srv.state.commitments["C"]]
+                self.assertEqual(len(commitments), t)
+
+                shares = {}
+                for i in range(1, n + 1):
+                    share_file = program_dir(f"M{i}") / founder.SHARE_FILE
+                    self.assertTrue(share_file.exists())
+                    shares[i] = int(json.loads(share_file.read_text())["share"], 16)
+                    self.assertTrue(verify_share(shares[i], i, commitments, P, Q, G))
+                self.assertFalse((program_dir(f"M{n + 1}") / founder.SHARE_FILE).exists())
+
+                c1 = int(srv.state.vault["c1"], 16)
+                c2 = int(srv.state.vault["c2"], 16)
+                blob = bytes.fromhex(srv.state.vault["file"])
+                subset = list(range(1, t + 1))
+                D = 1
+                for i in subset:
+                    d_i = pow(c1, shares[i], P)
+                    lam = lagrange_coefficient(i, subset, Q)
+                    D = (D * pow(d_i, lam, P)) % P
+                m = (c2 * pow(D, -1, P)) % P
+                self.assertEqual(open_vault(m, blob), plaintext)
+                
 if __name__ == "__main__":
     unittest.main()
