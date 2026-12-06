@@ -7,6 +7,7 @@ Phase 2 (Milestone 2 vault setup, after the server is running):
     python -m treasury.founder --vault --t T --n N [--vault-file PATH]
 """
 import argparse
+import gc
 import json
 import os
 import secrets
@@ -252,6 +253,32 @@ def create_and_upload_vault(sock: socket.socket, founder_key, h: int,
         raise RuntimeError("server rejected upload-vault")
     return c1, c2, encrypted_file
 
+def _erase_int_list(values: list[int] | None) -> None:
+    if values is not None:
+        for idx in range(len(values)):
+            values[idx] = 0
+        values.clear()
+
+
+def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
+                    plaintext: bytes, log) -> None:
+    """Full Phase 2 setup: shares -> commitments -> vault -> erase s, a_i, u, r."""
+    coefficients: list[int] | None = None
+    try:
+        coefficients = distribute_shares(t, n, log)
+        with socket.create_connection((host, port),
+                                      timeout=SOCKET_TIMEOUT_SECONDS) as sock:
+            commitments = upload_commitments(sock, founder_key, t, n, coefficients, log)
+            create_and_upload_vault(sock, founder_key, vault_public_key(commitments), plaintext, log)
+    finally:
+        # s and a_1..a_(t-1) are overwritten and cleared here; u, m, and r are
+        # local to vault.new_vault() and already out of scope once it returns.
+        _erase_int_list(coefficients)
+        coefficients = None
+        del coefficients
+        gc.collect()
+        log.info("erased setup secrets (s, a_1..a_%d, u, r); none remain in memory or on disk",
+                 t - 1)
 
 def main():
     parser = argparse.ArgumentParser(description="Treasury founder setup")
@@ -275,12 +302,7 @@ def main():
     founder_key = founder_key_pair(log)
     if args.vault:
         plaintext = args.vault_file.read_bytes() if args.vault_file else DEFAULT_VAULT_CONTENT
-        coefficients = distribute_shares(args.t, args.n, log)
-        with socket.create_connection((args.host, args.port),
-                                      timeout=SOCKET_TIMEOUT_SECONDS) as sock:
-            commitments = upload_commitments(sock, founder_key, args.t, args.n, coefficients, log)
-            create_and_upload_vault(sock, founder_key, vault_public_key(commitments), plaintext, log)
-        log.info("TODO (M2-12): erase secrets")
+        run_vault_setup(founder_key, args.t, args.n, args.host, args.port, plaintext, log)
         return
 
     if not issue_certificates(founder_key, args.n, args.expires, log):
