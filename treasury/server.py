@@ -690,8 +690,8 @@ class Server:
         h_i = verification_key(i, [int(value, 16) for value in stored["C"]], P, Q)
         proof_ok, _ = verify_dec_share(i, int(vault["c1"], 16), h_i, body)
         if not proof_ok:
-            self.log.warning("%s: decryption share from %s: %s -> proof FAILED, rejected",
-                             session.name, session.name, shown)
+            self.log.warning("decryption share from %s: d=%s proof FAILED, rejected",
+                             session.name, wire_short(body["d"]))
             return False
         count = self.state.add_share(DecryptionShare(i, **values))
         if count is None:

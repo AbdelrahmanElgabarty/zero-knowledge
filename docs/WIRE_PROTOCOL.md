@@ -221,8 +221,8 @@ it is accepted but the share is refused because:
 A refused share stores nothing, so the member may send a corrected one (with a new
 `seq`). `ok: true` means the proof was checked and the share is stored in the current
 opening. The server answers a failed proof with `ok: false` only; it does not say
-why, and the log line `decryption share from M3: d=... proof FAILED, rejected` is
-for the examiner.
+why, and the log line `decryption share from M3: d=... proof FAILED, rejected` (the
+Overview's example) is for the examiner.
 
 ### Closing
 

@@ -68,7 +68,7 @@ class OpeningTestCase(VaultTestCase):
         return self.lines(": open received from ")
 
     def share_lines(self):
-        return self.lines(": decryption share from ")
+        return self.lines("decryption share from ")
 
     def stored(self):
         opening = self.server.state.current_opening()
@@ -333,8 +333,7 @@ class ProofCheckTests(OpeningTestCase):
         self.assertEqual(self.stored(), [1, 2, 4])
         rejected = [line for line in self.share_lines() if "proof FAILED" in line]
         self.assertEqual(len(rejected), 1)
-        self.assertTrue(rejected[0].startswith(f"M3: decryption share from M3: d={bad['d'][:8]} "))
-        self.assertTrue(rejected[0].endswith("-> proof FAILED, rejected"))
+        self.assertEqual(rejected[0], f"decryption share from M3: d={bad['d'][:8]} proof FAILED, rejected")
 
     def test_a_rejected_member_may_send_a_good_share_afterwards(self):
         self.setup_treasury()
