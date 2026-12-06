@@ -68,7 +68,7 @@ class OpeningTestCase(VaultTestCase):
         return self.lines(": open received from ")
 
     def share_lines(self):
-        return self.lines(": decryption share from ")
+        return self.lines("decryption share from ")
 
     def stored(self):
         opening = self.server.state.current_opening()
@@ -100,8 +100,8 @@ class CollectingTests(OpeningTestCase):
         expected = []
         for count, i in enumerate((1, 3, 5), 1):
             shown = " ".join(f"{key}={bodies[i][key][:8]}" for key in ("d", "T1", "T2", "z"))
-            expected.append(f"M{i}: decryption share from M{i}: {shown} -> stored, proof NOT "
-                            f"checked yet, shares collected: {count}, t=3")
+            expected.append(f"M{i}: decryption share from M{i}: {shown} -> proof OK, stored, "
+                            f"shares collected: {count}, t=3")
         self.assertEqual(self.share_lines(), expected)
         for body in bodies.values():
             for value in body.values():
@@ -141,18 +141,20 @@ class CollectingTests(OpeningTestCase):
             self.assertEqual(self.stored(), [i])
             self.assertTrue(self.share_lines()[-1].endswith(f"shares collected: 1, t={t}"))
 
-    def test_proof_is_not_verified_yet_and_z_may_be_zero(self):
+    def test_z_zero_is_in_range_but_its_proof_fails(self):
         self.setup_treasury()
         peer = self.logged_in_member()
         self.assertEqual(self.open(peer), OK)
-        self.assertEqual(self.share(peer, {**self.answer_body(1), "z": "0"}), OK)
-        self.assertEqual(self.server.state.current_opening().shares[1].z, 0)
+        self.assertEqual(self.share(peer, {**self.answer_body(1), "z": "0"}), NOT_OK)
+        self.assertEqual(self.stored(), [])
+        self.assertIn("proof FAILED, rejected", self.share_lines()[-1])
 
-    def test_largest_z_is_accepted(self):
+    def test_largest_z_passes_the_range_check_but_its_proof_fails(self):
         self.setup_treasury()
         peer = self.logged_in_member()
         self.assertEqual(self.open(peer), OK)
-        self.assertEqual(self.share(peer, {**self.answer_body(1), "z": to_hex(Q - 1)}), OK)
+        self.assertEqual(self.share(peer, {**self.answer_body(1), "z": to_hex(Q - 1)}), NOT_OK)
+        self.assertIn("proof FAILED, rejected", self.share_lines()[-1])
 
     def test_real_member_client_can_send_both(self):
         self.setup_treasury()
@@ -315,6 +317,40 @@ class RejectedByTheRequestPathTests(OpeningTestCase):
         self.assertEqual(self.stored(), [1])   # the replayed open discarded nothing
         self.assertEqual(self.open(peer), OK)
         self.assertIn(short_sig(self.server.state.ledger[-1]["sig"]), self.log_text())
+
+
+class ProofCheckTests(OpeningTestCase):
+    def test_three_good_shares_and_one_bad_give_three_accepted_and_a_logged_rejection(self):
+        self.setup_treasury()
+        peers = {i: self.logged_in_member(f"M{i}") for i in (1, 2, 3, 4)}
+        self.assertEqual(self.open(peers[1]), OK)
+        bad = self.answer_body(3)
+        bad["d"] = to_hex(int(bad["d"], 16) * G % P)
+        self.assertEqual(self.share(peers[1], self.answer_body(1)), OK)
+        self.assertEqual(self.share(peers[3], bad), NOT_OK)
+        self.assertEqual(self.share(peers[2], self.answer_body(2)), OK)
+        self.assertEqual(self.share(peers[4], self.answer_body(4)), OK)
+        self.assertEqual(self.stored(), [1, 2, 4])
+        rejected = [line for line in self.share_lines() if "proof FAILED" in line]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0], f"decryption share from M3: d={bad['d'][:8]} proof FAILED, rejected")
+
+    def test_a_rejected_member_may_send_a_good_share_afterwards(self):
+        self.setup_treasury()
+        peer = self.logged_in_member("M2")
+        self.assertEqual(self.open(peer), OK)
+        bad = {**self.answer_body(2), "T1": to_hex(G)}
+        self.assertEqual(self.share(peer, bad), NOT_OK)
+        self.assertEqual(self.stored(), [])
+        self.assertEqual(self.share(peer, self.answer_body(2)), OK)
+        self.assertEqual(self.stored(), [2])
+
+    def test_a_good_proof_of_another_member_is_rejected(self):
+        self.setup_treasury()
+        peer = self.logged_in_member("M1")
+        self.assertEqual(self.open(peer), OK)
+        self.assertEqual(self.share(peer, self.answer_body(2)), NOT_OK)
+        self.assertEqual(self.stored(), [])
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ from .config import (
     program_dir, validate_group,
 )
 from .encoding import H, canonical_json, is_valid_element, sha256, short, short_sig
+from .decryption import verify_dec_share
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
@@ -148,7 +149,7 @@ class NonceBook:
 
 @dataclass(frozen=True)
 class DecryptionShare:
-    """One member's answer in an opening. Its proof is NOT checked when it is stored."""
+    """One member's answer in an opening. Its proof was checked before it was stored."""
     i: int      # the member index, from the logged-in session name
     d: int      # d_i = c_1^(s_i) mod p
     T1: int
@@ -656,8 +657,8 @@ class Server:
         return True
 
     def collect_share(self, session: Session, body: dict) -> bool:
-        """An accepted "decryption-share" request: check its form and store it in the
-        current opening. The proof is not checked here."""
+        """An accepted "decryption-share" request: check its form and its proof, and store it
+        in the current opening only if both are good."""
         shown = " ".join(f"{key}={wire_short(body[key]) if key in body else '(missing)'}"
                          for key in SHARE_KEYS)
 
@@ -683,10 +684,19 @@ class Server:
         if values["z"] >= Q:
             return refused("z is not below q")
         i = int(session.name[1:])  # the name is M<number>, checked in the handshake
+        vault, stored = self.state.vault, self.state.commitments
+        if vault is None or stored is None:
+            return refused("no vault or commitments are stored")
+        h_i = verification_key(i, [int(value, 16) for value in stored["C"]], P, Q)
+        proof_ok, _ = verify_dec_share(i, int(vault["c1"], 16), h_i, body)
+        if not proof_ok:
+            self.log.warning("decryption share from %s: d=%s proof FAILED, rejected",
+                             session.name, wire_short(body["d"]))
+            return False
         count = self.state.add_share(DecryptionShare(i, **values))
         if count is None:
             return refused("this member already has a share in this opening, the first is kept")
-        self.log.info("%s: decryption share from %s: %s -> stored, proof NOT checked yet, "
+        self.log.info("%s: decryption share from %s: %s -> proof OK, stored, "
                       "shares collected: %d, t=%d", session.name, session.name, shown, count,
                       self.state.commitments["t"])
         return True
