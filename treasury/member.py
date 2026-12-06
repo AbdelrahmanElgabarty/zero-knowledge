@@ -6,6 +6,7 @@ One program, run as M1..M5:
     python -m treasury.member --name M1 --login both --spend 50 --reason pizza
     python -m treasury.member --name M1 --login interactive --share-check
     python -m treasury.member --name M1 --login interactive --open
+    python -m treasury.member --name M3 --login interactive --send-share
 
 The messages inside the channel follow docs/WIRE_PROTOCOL.md.
 """
@@ -33,7 +34,8 @@ from .config import (
     WEAKNESS_NAMES, program_dir, validate_group,
 )
 from .encoding import H, canonical_json, sha256, short_sig
-from .founder import SHARE_FILE
+from .decryption import make_dec_share
+from .founder import SHARE_FILE, verify_vault_signature
 from .framing import ProtocolError, recv_json, send_json
 from .logging_utils import get_logger
 from .login import (
@@ -493,6 +495,7 @@ class MemberClient:
         self.log.info("share check %s: g^s_%d=%s h_%d=%s (t=%d n=%d): %s", self.identity.name,
                       i, short(g_s), i, short(h_i), t, n, "OK" if ok else "FAILED")
         if ok:
+            self.h_i = h_i  # the verification key the proof of a decryption share uses
             return True
         self.store.refuse_openings()  # recorded first: the refusal holds even if the complaint is lost
         complained = self.send_request("complaint", {})
@@ -518,6 +521,58 @@ class MemberClient:
         self.log.info("open %s: signed request to open the vault, seq %d -> %s", name,
                       self._last_seq, "ACCEPTED, the server started a new opening" if ok else
                       "REJECTED (not logged in, or no vault or commitments on the server)")
+        return ok
+
+    # --- Milestone 2: sending our decryption share ---------------------------
+
+    def get_vault_c1(self) -> int:
+        """Fetch the vault with a signed get-vault request and return its c_1, after
+        checking the founder's signature over ["vault", GROUP, c1, c2, SHA-256(file)].
+        Without that check a dishonest server could hand us any c_1 to decrypt."""
+        vault = self._signed_request("get-vault", {}, "vault")
+        if vault.get("ok") is False:
+            raise MemberError("the server has no vault (or refused the request)")
+        try:
+            c1, c2, sig = vault["c1"], vault["c2"], vault["sig"]
+            encrypted_file = bytes.fromhex(vault["file"])
+        except (KeyError, TypeError, ValueError) as exc:
+            self.close()
+            raise MemberError(f"server sent a malformed vault: {describe(vault)}") from exc
+        if not verify_vault_signature(self.identity.founder_public_key, c1, c2,
+                                      encrypted_file, sig):
+            self.close()
+            raise MemberError(f"the founder's signature on the vault is INVALID: sig={short_sig(sig)}")
+        self.log.info("vault %s: received c1=%s c2=%s, founder signature OK sig=%s",
+                      self.identity.name, short(c1), short(c2), short_sig(sig))
+        return parse_hex(vault, "c1", 4 * ELEMENT_HEX_DIGITS)
+
+    def send_decryption_share(self, share: Share) -> bool:
+        """Agree to the opening (M2 build 5): send d_i = c_1^(s_i) mod p with the proof
+        T_1, T_2, z made by make_dec_share (M2-05), as the signed request
+        "decryption-share" with body {d, T1, T2, z} in lowercase hex (e is not sent).
+
+        The share is checked first (M2-19), which also gives h_i. A member whose share
+        check failed refuses to take part and sends nothing. True if the server
+        accepted the share (its proof checked out and it was stored)."""
+        name, i = self.identity.name, share.index
+        if self.store.refuses_openings:
+            self.log.error("decryption share %s: not sent: %s refuses to take part in any "
+                           "opening (its share check failed)", name, name)
+            return False
+        if not self.check_share(share):
+            return False
+        c1 = self.get_vault_c1()
+        try:
+            body = make_dec_share(i, share.value, c1, self.h_i)
+        except ValueError as exc:  # c1 is not a group element
+            self.close()
+            raise MemberError(str(exc)) from exc
+        ok = self._signed_request("decryption-share", body, "request-result").get("ok") is True
+        self.log.info("decryption share %s: c1=%s h_%d=%s d=%s T1=%s T2=%s z=%s -> %s", name,
+                      short(c1), i, short(self.h_i), short(body["d"]), short(body["T1"]),
+                      short(body["T2"]), short(body["z"]),
+                      "ACCEPTED, proof OK and stored" if ok else
+                      "REJECTED (no opening active, already sent, or proof failed)")
         return ok
 
     def _parse_or_close(self, message: dict, key: str) -> int:
@@ -569,6 +624,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--share-file", type=Path, help=f"default: runtime/<name>/{SHARE_FILE}")
     parser.add_argument("--open", action="store_true",
                         help="after login, send a signed request to open the vault")
+    parser.add_argument("--send-share", action="store_true",
+                        help="agree to the running opening: check our share, then send "
+                             "d_i = c_1^(s_i) with its proof (running with this option is how "
+                             "the member agrees)")
     parser.add_argument("--keygen", action="store_true",
                         help="create this member's own P-256 key pair in runtime/<name>/ and exit "
                              "(you run this yourself before the founder run; the founder then reads the public key and issues the certificate)")
@@ -583,9 +642,13 @@ def run(client: MemberClient, args: argparse.Namespace, share: Share | None = No
         return False
     if args.login in ("noninteractive", "both") and not client.login_noninteractive():
         return False
-    if getattr(args, "share_check", False) and not client.check_share(share):
+    send_share = getattr(args, "send_share", False)
+    # --send-share checks the share itself, so it is not checked twice.
+    if getattr(args, "share_check", False) and not send_share and not client.check_share(share):
         return False
     if getattr(args, "open", False) and not client.request_opening():
+        return False
+    if send_share and not client.send_decryption_share(share):
         return False
     if args.spend is not None:
         return client.send_request("spend", {"amount": args.spend, "reason": args.reason})
@@ -626,7 +689,7 @@ def main() -> None:
         log.error("cannot load key material (%s); the founder must issue it first", exc)
         raise SystemExit(1) from exc
     share = None
-    if args.share_check:
+    if args.share_check or args.send_share:
         try:
             share = load_share(args.share_file or directory / SHARE_FILE, args.name)
         except (OSError, ValueError) as exc:
