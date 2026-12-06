@@ -30,7 +30,7 @@ from .channel import (
     public_key_from_hex, public_key_to_hex,
 )
 from .config import (
-    GROUP, HOST, MEMBER_NAMES, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
+    GROUP, HOST, SERVER_PORT, SOCKET_TIMEOUT_SECONDS,
     WEAKNESS_NAMES, program_dir, validate_group,
 )
 from .encoding import H, canonical_json, sha256, short_sig
@@ -604,7 +604,9 @@ def positive_int(text: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Treasury member")
-    parser.add_argument("--name", default="M1", help=f"member name, e.g. {', '.join(MEMBER_NAMES)}")
+    parser.add_argument("--name", default="M1",
+                        help="member name Mi for any i from 1 to n, e.g. M1 or M7 (n is not fixed: "
+                             "the member learns t and n from the founder's signed commitments)")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=SERVER_PORT)
     parser.add_argument("--weak", choices=sorted(WEAKNESS_NAMES | MEMBER_WEAKNESSES))
