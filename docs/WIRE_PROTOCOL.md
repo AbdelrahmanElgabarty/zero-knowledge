@@ -214,11 +214,15 @@ it is accepted but the share is refused because:
   (`format(x, "x")`; `z` may be `"0"`);
 - `d`, `T1` or `T2` is not a valid group element (`1 < u < p`, `u^q mod p == 1`);
 - `z` is not below `q`;
-- this member already has a share in the current opening (the first one is kept).
+- this member already has a share in the current opening (the first one is kept);
+- the proof fails: `g^z = T1 * h_i^e` and `c_1^z = T2 * d^e` (mod p) must both hold,
+  with `h_i` taken from the stored commitments.
 
 A refused share stores nothing, so the member may send a corrected one (with a new
-`seq`). `ok: true` means the share is stored in the current opening; the server has
-**not** checked the proof at this point.
+`seq`). `ok: true` means the proof was checked and the share is stored in the current
+opening. The server answers a failed proof with `ok: false` only; it does not say
+why, and the log line `decryption share from M3: d=... proof FAILED, rejected` is
+for the examiner.
 
 ### Closing
 
