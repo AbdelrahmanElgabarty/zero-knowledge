@@ -178,80 +178,54 @@ After each capture: save the `.pcapng` into its own folder under `captures/`, th
 cp runtime/logs/*.log captures/<folder-name>/
 ```
 
-## Milestone 2 — The treasury key
+## Milestone 2: The treasury key
 
-### Other values of t and n
+Prerequisite: `GROUP` set in `treasury/config.py`, `pip install -r requirements.txt`, virtual environment active.
+Run everything from the repo root, one terminal per program. Logs are written to `<program>.log`.
 
-The threshold t and the number of members n are given **only to the founder** (`--t T --n N`, defaults 3 and 5). The members are M1 to Mn. The server and the members learn t and n from the founder's signed commitments, so they take no `--t` or `--n` option. Give the founder the same `--t` and `--n` in both phases.
-
-Every program runs in its own terminal, in the project folder, with the virtual environment activated.
-
-**t = 2, n = 4** (members M1 to M4):
-
+### Fresh start (keys, certificates)
 ```bash
-# 1. Fresh start: delete runtime/ as in step 1 of Milestone 1.
-
-# 2. Each program creates its own key pair (server and M1 to M4 only)
+rm -rf runtime *.log
 python -m treasury.server --keygen
-python -m treasury.member --name M1 --keygen
-python -m treasury.member --name M2 --keygen
-python -m treasury.member --name M3 --keygen
-python -m treasury.member --name M4 --keygen
-
-# 3. Founder phase 1: certificates for the server and M1 to M4
-python -m treasury.founder --t 2 --n 4
-
-# 4. Server: leave running
-python -m treasury.server
-
-# 5. Founder phase 2: shares, signed commitments (2 values C_0, C_1), vault, then erase
-python -m treasury.founder --vault --t 2 --n 4
-
-# 6. t - 1 = 1 member does not open the vault: M3 asks to open and sends its share
-python -m treasury.member --name M3 --login interactive --open --send-share
-
-# 7. t = 2 members open it: M2 asks for a new opening and sends its share, then M4 sends its share
-python -m treasury.member --name M2 --login interactive --open --send-share
-python -m treasury.member --name M4 --login interactive --send-share
+for i in 1 2 3 4 5; do python -m treasury.member --name M$i --keygen; done
+python -m treasury.founder                              # phase 1: certificates
 ```
 
-**t = 4, n = 5** (members M1 to M5):
-
+### Run Milestone 2 (secure version)
 ```bash
-# 1. Fresh start: delete runtime/ as in step 1 of Milestone 1.
-
-# 2. Each program creates its own key pair
-python -m treasury.server --keygen
-python -m treasury.member --name M1 --keygen
-python -m treasury.member --name M2 --keygen
-python -m treasury.member --name M3 --keygen
-python -m treasury.member --name M4 --keygen
-python -m treasury.member --name M5 --keygen
-
-# 3. Founder phase 1
-python -m treasury.founder --t 4 --n 5
-
-# 4. Server: leave running
-python -m treasury.server
-
-# 5. Founder phase 2 (4 values C_0 to C_3)
-python -m treasury.founder --vault --t 4 --n 5
-
-# 6. t - 1 = 3 members do not open the vault: M1, M2, M5
-python -m treasury.member --name M1 --login interactive --open --send-share
-python -m treasury.member --name M2 --login interactive --send-share
-python -m treasury.member --name M5 --login interactive --send-share
-
-# 7. t = 4 members open it: M1 asks for a new opening, then M1, M3, M4, M5 send their shares
-python -m treasury.member --name M1 --login interactive --open --send-share
-python -m treasury.member --name M3 --login interactive --send-share
-python -m treasury.member --name M4 --login interactive --send-share
-python -m treasury.member --name M5 --login interactive --send-share
+python -m treasury.server                               # terminal 1
+python -m treasury.founder --vault --t 3 --n 5          # phase 2: shares, commitments, vault, erase secrets
+# every member checks its share, M1 asks to open, M1, M3, M5 agree (run in this order):
+python -m treasury.member --name M1 --register --share-check --open --send-share
+python -m treasury.member --name M3 --register --send-share
+python -m treasury.member --name M5 --register --send-share
+# again with M2, M4, M5 (new --open): same file
 ```
+Other thresholds: `--t 2 --n 4`, `--t 4 --n 5`. Optional: `--vault-file <path>` encrypts your own file.
 
-What to look for:
+### Mandatory attack A5: cheating member
+```bash
+# weak: server and members with --weak no-proof, M3 cheats
+python -m treasury.server --weak no-proof
+python -m treasury.founder --vault --t 3 --n 5
+python -m treasury.member --name M1 --register --weak no-proof --open --send-share
+python -m treasury.member --name M3 --register --weak no-proof --send-share --cheat M3
+python -m treasury.member --name M5 --register --weak no-proof --send-share
+# secure: fresh start, same commands without --weak, then M4 also: the server rejects M3 and opens with M4
+```
+Step by step: `docs/A5_RUNBOOK.md`.
 
-- Each member's share check names the values it was given, e.g. `share check M4: g^s_4=... h_4=... (t=4 n=5): OK`.
-- With t - 1 shares, `server.log` says `opening: 3 of t=4 shares, fewer than t: the vault stays closed` after the third share, and no `vault opened` line appears.
-- A new `--open` starts a new opening and drops the earlier one: `earlier opening asked by M1 discarded with 3 shares`.
-- With t shares, `server.log` says `opening with S=[1, 3, 4, 5]: lambda_i, D and m=... computed, file key derived, vault opened: ... bytes, sha256=...`. Any t members give the same file (the same sha256).
+### Bonus attack A6: dishonest founder
+```bash
+python -m treasury.server
+python -m treasury.founder --vault --t 3 --n 5 --weak no-share-check        # founder gives M4 a bad share
+python -m treasury.member --name M4 --register --weak no-share-check --share-check    # weak: M4 does not notice
+# secure: fresh start, same founder command, member without --weak:
+python -m treasury.member --name M4 --register --share-check                # M4 complains at setup
+```
+Step by step: `docs/A6_RUNBOOK.md`.
+
+### Tests
+```bash
+python -m unittest discover -s tests
+```
