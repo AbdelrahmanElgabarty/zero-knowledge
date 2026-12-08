@@ -44,6 +44,7 @@ from .login import verify_interactive_login, verify_noninteractive_login
 from .requests import verify_request
 from .sharing import verification_key
 from .vault import open_vault
+from .voting import verify_ballot
 
 # The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
 # "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
@@ -57,6 +58,7 @@ UPLOAD_OPS = {"upload-commitments", "upload-vault"}
 # Signed requests that are answered with stored data: request op -> reply op.
 FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault"}
 SHARE_KEYS = ("d", "T1", "T2", "z")   # the body of a decryption-share request
+BALLOT_KEYS = {"vote", "c1", "c2", "ballot_sig"}   # the body of a ballot request
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
 
@@ -169,6 +171,15 @@ class Opening:
     shares: dict = field(default_factory=dict)    # i -> DecryptionShare
 
 
+@dataclass
+class Vote:
+    """An open vote on a spending request and the ballots accepted for it."""
+    number: int
+    requester: str
+    request: dict                                 # the accepted "spend" request
+    ballots: dict = field(default_factory=dict)   # name -> (c_1, c_2)
+
+
 class ServerState:
     """What the server remembers between connections (in memory only)."""
 
@@ -179,6 +190,8 @@ class ServerState:
         self.commitments = None   # {"t", "n", "C", "sig"} as the founder uploaded them
         self.vault = None         # {"c1", "c2", "file", "sig"} as the founder uploaded them
         self.opening = None       # the current Opening; read it with current_opening()
+        self.vote = None          # the current Vote; a new spending request replaces it
+        self.vote_numbers = set()   # every vote number used, so none is used twice
         self.nonces = NonceBook(weak)
         self.lock = threading.Lock()
 
@@ -231,6 +244,27 @@ class ServerState:
                 return None
             return Opening(self.opening.requester, self.opening.request,
                            dict(self.opening.shares))
+
+    def start_vote(self, requester: str, request: dict) -> tuple:
+        """Open a vote with a fresh number. Returns (new vote, the one it replaces)."""
+        with self.lock:
+            number = secrets.randbits(32)
+            while number in self.vote_numbers:
+                number = secrets.randbits(32)
+            self.vote_numbers.add(number)
+            earlier, self.vote = self.vote, Vote(number, requester, request)
+            return self.vote, earlier
+
+    def add_ballot(self, number: int, name: str, c1: int, c2: int) -> str:
+        """Store one ballot: "stored", "closed" (not the current vote) or "second"
+        (this member already has one, which is kept)."""
+        with self.lock:
+            if self.vote is None or self.vote.number != number:
+                return "closed"
+            if name in self.vote.ballots:
+                return "second"
+            self.vote.ballots[name] = (c1, c2)
+            return "stored"
 
     def accept_request(self, name: str, public_key, request: dict) -> bool:
         """Verify and record one request; check and update of seq are one step."""
@@ -635,12 +669,62 @@ class Server:
             return self.send_vault(session)
         if request["op"] == "complaint":
             self.log_complaint(session, sig)
+        if request["op"] == "spend":
+            self.open_vote(session, request)
+        if request["op"] == "ballot":
+            return {"op": "request-result",
+                    "ok": self.collect_ballot(session, request["body"])}
         if request["op"] == "open":
             return {"op": "request-result", "ok": self.open_vault(session, request)}
         if request["op"] == "decryption-share":
             return {"op": "request-result",
                     "ok": self.collect_share(session, request["body"])}
         return {"op": "request-result", "ok": True}
+
+    def open_vote(self, session: Session, request: dict) -> None:
+        """An accepted spending request: open a new vote on it."""
+        vote, earlier = self.state.start_vote(session.name, request)
+        discarded = "" if earlier is None else (
+            f"; vote {earlier.number} discarded with {len(earlier.ballots)} ballots")
+        self.log.info("%s: spending request from %s -> opened vote number %d%s",
+                      session.name, session.name, vote.number, discarded)
+
+    def collect_ballot(self, session: Session, body: dict) -> bool:
+        """An accepted "ballot" request: check its form, signature and group elements,
+        and store it as this member's one ballot for the current vote."""
+        name = session.name
+        number = body.get("vote")
+        shown = (f"vote={number!r:.20} c1={wire_short(body.get('c1'))} "
+                 f"c2={wire_short(body.get('c2'))} sig={short_sig(body.get('ballot_sig'))}")
+
+        def refused(why: str) -> bool:
+            self.log.warning("ballot from %s: %s -> %s, rejected", name, shown, why)
+            return False
+
+        if set(body) != BALLOT_KEYS or type(number) is not int:
+            return refused("wrong fields")
+        c1_hex, c2_hex = body["c1"], body["c2"]
+        c1 = parse_hex(c1_hex, ELEMENT_HEX_DIGITS)
+        c2 = parse_hex(c2_hex, ELEMENT_HEX_DIGITS)
+        if c1 is None or c2 is None or c1_hex.startswith("0") or c2_hex.startswith("0"):
+            return refused("c1 or c2 is not lowercase hex")
+        commitments = self.state.commitments
+        if commitments is None:
+            return refused("no commitments are stored")
+        if int(name[1:]) > commitments["n"]:
+            return refused(f"not one of the {commitments['n']} members")
+        if not verify_ballot(session.public_key, GROUP, name, number, c1_hex, c2_hex,
+                             body["ballot_sig"]):
+            return refused("signature FAILED")
+        if not (is_valid_element(c1) and is_valid_element(c2)):
+            return refused("c1 or c2 is not a group element")
+        result = self.state.add_ballot(number, name, c1, c2)
+        if result == "closed":
+            return refused("this vote is not open")
+        if result == "second":
+            return refused("a ballot from this member is already stored")
+        self.log.info("ballot from %s: %s -> signature OK, elements OK, ACCEPTED", name, shown)
+        return True
 
     def open_vault(self, session: Session, request: dict) -> bool:
         """An accepted "open" request: start a new opening. The body is not looked at."""

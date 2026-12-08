@@ -337,3 +337,46 @@ request are readable in Wireshark. The same handlers and checks run. The server
 logs `WEAK MODE: no-encryption` at start and one `PLAIN frame` line per message.
 A server without the flag still treats such a frame as an encrypted one and
 closes the connection (`unexpected counter`).
+
+## 5. Milestone 3: private spending vote
+
+All messages are signed requests after login, as in section 2. The server handles
+`spend` and `ballot`. `get-tally`, `tally-share` and the result are the agreed
+design and are not built yet.
+
+### spend opens a vote
+
+The message and its reply (`request-result`) are unchanged. Each accepted `spend`
+opens a vote with a fresh random 32-bit number, which the server logs. One vote at
+a time: a new `spend` replaces the old vote and its ballots.
+
+### ballot
+
+```
+member -> {"op": "ballot", "seq": <int>,
+           "body": {"vote": <int>, "c1": "<hex>", "c2": "<hex>", "ballot_sig": "<hex>"}, "sig": "<hex>"}
+server -> {"op": "request-result", "ok": true|false}
+```
+
+`c1 = g^r`, `c2 = g^v * h^r mod p`, `v` is 1 (yes) or 0 (no). `ballot_sig` is ECDSA
+over `["ballot", GROUP, name, vote, c1, c2]` with `c1`, `c2` as the hex strings sent.
+`name` comes from the session. Refused: wrong fields, bad hex, bad signature, bad
+group element, wrong vote number, second ballot, no commitments stored, index above `n`.
+
+### Tally (not built yet)
+
+When all `n` members have voted, the server multiplies the ballots into `C1`, `C2`.
+There is no close message.
+
+```
+member -> {"op": "get-tally", "seq": <int>, "body": {}, "sig": "<hex>"}
+server -> {"op": "tally", "vote": <int>, "C1": "<hex>", "C2": "<hex>"}   or {"op": "tally", "ok": false}
+
+member -> {"op": "tally-share", "seq": <int>,
+           "body": {"vote": <int>, "d": "<hex>", "T1": "<hex>", "T2": "<hex>", "z": "<hex>"}, "sig": "<hex>"}
+server -> {"op": "request-result", "ok": true|false}
+```
+
+Shares use the maths and checks of `decryption-share` with `C1` in place of `c_1`.
+After `t` accepted shares the server gets `g^T`, tries `T = 0 .. n`, and logs `T`
+and passed (`T >= 3`) or rejected. No message carries the result.
