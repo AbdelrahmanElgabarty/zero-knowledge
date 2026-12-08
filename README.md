@@ -52,7 +52,8 @@ source venv/bin/activate   # or venv\Scripts\activate on Windows
 pip install -r requirements.txt
 ```
 
-Commands for running each program, Milestone 1, and attack A1 are in the **Milestone 1** section below.
+Commands for running each program, Milestone 1, and attack A1 are in the **Milestone 1** section below. 
+Milestone 2 (two openings, other values of t and n) and attacks A5 and A6 are in the **Milestone 2** section.
 
 ## Milestone 1 — Secure channel and login
 
@@ -180,6 +181,31 @@ cp runtime/logs/*.log captures/<folder-name>/
 
 ## Milestone 2 — The treasury key
 
+### Run Milestone 2 (t = 3, n = 5): two openings
+ 
+Start with the setup: steps 1 to 3 of **Start the programs** in Milestone 1 (fresh start, each program's `--keygen`, then `python -m treasury.founder`). Every program runs in its own terminal. All programs write their logs to `runtime/logs/<program>.log`.
+ 
+```bash
+# Server: leave running
+python -m treasury.server
+ 
+# Founder phase 2: shares, signed commitments, vault (add --vault-file <path> to encrypt your own file), then erase
+python -m treasury.founder --vault --t 3 --n 5
+ 
+# Opening 1 with M1, M3, M5. M1 asks to open and sends its share. Use --register only on a member's first command after the server starts.
+python -m treasury.member --name M1 --register --share-check --open --send-share
+python -m treasury.member --name M3 --register --send-share
+python -m treasury.member --name M5 --register --send-share
+ 
+# Opening 2 with M2, M4, M5: a new --open starts a new opening on the same vault, and gives the same file
+python -m treasury.member --name M2 --register --open --send-share
+python -m treasury.member --name M4 --register --send-share
+python -m treasury.member --name M5 --send-share
+```
+ 
+In `server.log`, both openings end with `vault opened` and the same `sha256`. With only 2 members sending shares the vault stays closed.
+ 
+ 
 ### Other values of t and n
 
 The threshold t and the number of members n are given **only to the founder** (`--t T --n N`, defaults 3 and 5). The members are M1 to Mn. The server and the members learn t and n from the founder's signed commitments, so they take no `--t` or `--n` option. Give the founder the same `--t` and `--n` in both phases.
@@ -255,3 +281,64 @@ What to look for:
 - With t - 1 shares, `server.log` says `opening: 3 of t=4 shares, fewer than t: the vault stays closed` after the third share, and no `vault opened` line appears.
 - A new `--open` starts a new opening and drops the earlier one: `earlier opening asked by M1 discarded with 3 shares`.
 - With t shares, `server.log` says `opening with S=[1, 3, 4, 5]: lambda_i, D and m=... computed, file key derived, vault opened: ... bytes, sha256=...`. Any t members give the same file (the same sha256).
+
+ 
+### A5: cheating member (mandatory)
+ 
+Each run (weak, then secure) starts with the setup: steps 1 to 3 of **Start the programs** in Milestone 1.
+ 
+**Weak mode.** Server and members run with `--weak no-proof`, so shares carry no proof. M3 cheats (`--cheat M3` sends `d_3 * g` instead of `d_3`). The vault does not open and nothing says who cheated.
+ 
+```bash
+python -m treasury.server --weak no-proof
+python -m treasury.founder --vault --t 3 --n 5
+python -m treasury.member --name M1 --register --weak no-proof --open --send-share
+python -m treasury.member --name M3 --register --weak no-proof --send-share --cheat M3
+python -m treasury.member --name M5 --register --weak no-proof --send-share
+```
+ 
+**Secure mode.** Same cheat, without `--weak`. The server rejects M3's share (`proof FAILED`) and the vault opens with M4 instead.
+ 
+```bash
+python -m treasury.server
+python -m treasury.founder --vault --t 3 --n 5
+python -m treasury.member --name M1 --register --open --send-share
+python -m treasury.member --name M3 --register --send-share --cheat M3
+python -m treasury.member --name M5 --register --send-share
+python -m treasury.member --name M4 --register --send-share
+```
+ 
+Step by step: `docs/A5_RUNBOOK.md`.
+ 
+### A6: dishonest founder (bonus)
+ 
+The founder is the attacker, so it keeps `--weak no-share-check` (it gives M4 a bad share) in both runs. Only the members change. Each run starts with the setup: steps 1 to 3 of **Start the programs** in Milestone 1.
+ 
+**Weak mode.** The members skip the share check, so M4 does not notice. Then an opening that uses M4 fails, and an opening without M4 succeeds.
+ 
+```bash
+python -m treasury.server
+python -m treasury.founder --vault --t 3 --n 5 --weak no-share-check
+python -m treasury.member --name M4 --register --weak no-share-check --share-check
+ 
+# Damage: openings that use M4 fail (M4's share is rejected, the vault stays closed)
+python -m treasury.member --name M1 --register --weak no-share-check --open --send-share
+python -m treasury.member --name M2 --register --weak no-share-check --send-share
+python -m treasury.member --name M4 --weak no-share-check --send-share
+ 
+# An opening without M4 succeeds
+python -m treasury.member --name M2 --weak no-share-check --open --send-share
+python -m treasury.member --name M1 --weak no-share-check --send-share
+python -m treasury.member --name M3 --register --weak no-share-check --send-share
+```
+ 
+**Secure mode.** Same founder command, members without `--weak`. M4's share check fails at setup and its complaint is logged by the server.
+ 
+```bash
+python -m treasury.server
+python -m treasury.founder --vault --t 3 --n 5 --weak no-share-check
+python -m treasury.member --name M4 --register --share-check
+```
+ 
+Step by step: `docs/A6_RUNBOOK.md`.
+ 
