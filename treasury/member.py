@@ -43,7 +43,8 @@ from .login import (
     make_noninteractive_response, register_login_secret,
 )
 from .requests import CONTROL_OPS, sign_request
-from .sharing import verification_key, verify_share
+from .sharing import vault_public_key, verification_key, verify_share
+from .voting import encrypt_vote, sign_ballot
 
 # p, q, g (founder role) and send_bytes/recv_bytes (server role) are not on
 # develop yet, so they are looked up in their modules when they are used.
@@ -620,6 +621,43 @@ class MemberClient:
                          self.identity.name[1:], self.identity.name[1:], short(d))
         return wrong
 
+        # --- Milestone 3: encrypted yes/no ballot --------------------------------
+
+    def cast_ballot(self, vote_number: int, choice: str | int) -> bool:
+        """Encrypt choice ('yes'/'no' or 1/0) under the vault public key h = C_0,
+        sign the ballot transcript, and send it as a signed 'ballot' request.
+        Never logs the vote choice or randomness r."""
+        if choice == "yes" or (type(choice) is int and choice == 1):
+            v = 1
+        elif choice == "no" or (type(choice) is int and choice == 0):
+            v = 0
+        else:
+            raise ValueError("choice must be 'yes' or 'no' (0 or 1)")
+        if type(vote_number) is not int or vote_number < 0:
+            raise ValueError("vote_number must be a non-negative integer")
+
+        _, _, commitments = self.get_commitments()
+        h = vault_public_key(commitments)
+        c1, c2 = encrypt_vote(v, h, config.p, config.q, config.g)
+        v = None
+        c1_hex, c2_hex = format(c1, "x"), format(c2, "x")
+        ballot_sig = sign_ballot(
+            self.identity.private_key, GROUP, self.identity.name,
+            vote_number, c1_hex, c2_hex,
+        )
+        body = {
+            "vote": vote_number,
+            "c1": c1_hex,
+            "c2": c2_hex,
+            "ballot_sig": ballot_sig,
+        }
+        ok = self._signed_request("ballot", body, "request-result").get("ok") is True
+        self.log.info("ballot %s: vote=%d c1=%s c2=%s ballot_sig=%s -> %s",
+                      self.identity.name, vote_number, short(c1_hex), short(c2_hex),
+                      short_sig(ballot_sig),
+                      "ACCEPTED" if ok else "REJECTED")
+        return ok
+    
     def _parse_or_close(self, message: dict, key: str) -> int:
         try:
             return parse_hex(message, key, CHALLENGE_BITS)
@@ -646,6 +684,11 @@ def positive_int(text: str) -> int:
         raise argparse.ArgumentTypeError("must be positive")
     return value
 
+def non_negative_int(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return value
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Treasury member")
@@ -661,6 +704,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="send X_M again (the server's registrations do not survive a restart)")
     parser.add_argument("--spend", type=positive_int, metavar="AMOUNT", help="send a spend request")
     parser.add_argument("--reason", default="", help="reason for --spend")
+    parser.add_argument("--vote", type=non_negative_int, metavar="NUMBER",
+                        help="Milestone 3: cast a signed encrypted ballot for vote NUMBER "
+                             "(use with --choice yes|no)")
+    parser.add_argument("--choice", choices=["yes", "no"],
+                        help="Milestone 3: ballot choice for --vote (yes or no)")
     # Defaults are where founder.py puts this member's files: runtime/<name>/
     parser.add_argument("--private-key", type=Path, help="default: runtime/<name>/private_key.pem")
     parser.add_argument("--certificate", type=Path, help="default: runtime/<name>/cert.json")
@@ -700,8 +748,11 @@ def run(client: MemberClient, args: argparse.Namespace, share: Share | None = No
         return False
     if send_share and not client.send_decryption_share(share):
         return False
-    if args.spend is not None:
-        return client.send_request("spend", {"amount": args.spend, "reason": args.reason})
+    if args.spend is not None and not client.send_request(
+            "spend", {"amount": args.spend, "reason": args.reason}):
+        return False
+    if getattr(args, "vote", None) is not None and not client.cast_ballot(args.vote, args.choice):
+        return False
     return True
 
 
@@ -721,6 +772,8 @@ def main() -> None:
     if args.cheat is not None and args.cheat != args.name:
         parser.error(f"--cheat {args.cheat} names another member: only the member that cheats "
                      f"gets it (--name {args.cheat} --cheat {args.cheat})")
+    if (args.vote is None) != (args.choice is None):
+        parser.error("--vote and --choice must be given together")
     validate_group()
     log = get_logger(args.name)
     if args.weak in MEMBER_WEAKNESSES:
