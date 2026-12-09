@@ -341,8 +341,7 @@ closes the connection (`unexpected counter`).
 ## 5. Milestone 3: private spending vote
 
 All messages are signed requests after login, as in section 2. The server handles
-`spend` and `ballot`. `get-tally`, `tally-share` and the result are the agreed
-design and are not built yet.
+`spend`, `ballot`, `get-tally` and `tally-share`, and logs the result.
 
 ### spend opens a vote
 
@@ -363,7 +362,7 @@ over `["ballot", GROUP, name, vote, c1, c2]` with `c1`, `c2` as the hex strings 
 `name` comes from the session. Refused: wrong fields, bad hex, bad signature, bad
 group element, wrong vote number, second ballot, no commitments stored, index above `n`.
 
-### Tally (not built yet)
+### Tally
 
 When all `n` members have voted, the server multiplies the ballots into `C1`, `C2`.
 There is no close message.
