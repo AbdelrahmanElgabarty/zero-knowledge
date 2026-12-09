@@ -658,6 +658,52 @@ class MemberClient:
                       "ACCEPTED" if ok else "REJECTED")
         return ok
     
+    def get_tally(self) -> tuple[int, int, int]:
+        """Fetch the current vote's tally with a signed get-tally request:
+        (vote number, C_1, C_2). C_1 and C_2 are the products of all n ballots."""
+        tally = self._signed_request("get-tally", {}, "tally")
+        if tally.get("ok") is False:
+            raise MemberError("the server has no tally yet (no vote open, or not all n "
+                              "members have voted)")
+        number = tally.get("vote")
+        if type(number) is not int or number < 0:
+            self.close()
+            raise MemberError(f"server sent a malformed tally: {describe(tally)}")
+        C1 = parse_hex(tally, "C1", 4 * ELEMENT_HEX_DIGITS)
+        C2 = parse_hex(tally, "C2", 4 * ELEMENT_HEX_DIGITS)
+        self.log.info("tally %s: received vote=%d C1=%s C2=%s", self.identity.name, number,
+                      short(C1), short(C2))
+        return number, C1, C2
+
+    def send_tally_share(self, share: Share) -> bool:
+        """Milestone 3: take part in decrypting the tally, exactly as in opening the
+        vault (M2): d_i = C_1^(s_i) mod p with the proof T_1, T_2, z (make_dec_share),
+        sent as the signed request "tally-share" with body {vote, d, T1, T2, z}.
+
+        A member whose share check failed refuses and sends nothing. True if the
+        server accepted the share (its proof checked out and it was stored)."""
+        name, i = self.identity.name, share.index
+        if self.store.refuses_openings:
+            self.log.error("tally share %s: not sent: %s refuses to take part in any "
+                           "decryption (its share check failed)", name, name)
+            return False
+        if not self.check_share(share):
+            return False
+        number, C1, _ = self.get_tally()
+        try:
+            proof = make_dec_share(i, share.value, C1, self.h_i)
+        except ValueError as exc:  # C1 is not a group element
+            self.close()
+            raise MemberError(str(exc)) from exc
+        body = {"vote": number, **proof}
+        ok = self._signed_request("tally-share", body, "request-result").get("ok") is True
+        self.log.info("tally share %s: vote=%d C1=%s h_%d=%s d=%s T1=%s T2=%s z=%s -> %s",
+                      name, number, short(C1), i, short(self.h_i), short(proof["d"]),
+                      short(proof["T1"]), short(proof["T2"]), short(proof["z"]),
+                      "ACCEPTED, proof OK and stored" if ok else
+                      "REJECTED (vote not open, already sent, or proof failed)")
+        return ok
+
     def _parse_or_close(self, message: dict, key: str) -> int:
         try:
             return parse_hex(message, key, CHALLENGE_BITS)
@@ -707,6 +753,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--vote", type=non_negative_int, metavar="NUMBER",
                         help="Milestone 3: cast a signed encrypted ballot for vote NUMBER "
                              "(use with --choice yes|no)")
+    parser.add_argument("--tally", action="store_true",
+                        help="Milestone 3: once all n members have voted, send our share of "
+                             "the tally d_i = C_1^(s_i) with its proof")
     parser.add_argument("--choice", choices=["yes", "no"],
                         help="Milestone 3: ballot choice for --vote (yes or no)")
     # Defaults are where founder.py puts this member's files: runtime/<name>/
@@ -753,6 +802,8 @@ def run(client: MemberClient, args: argparse.Namespace, share: Share | None = No
         return False
     if getattr(args, "vote", None) is not None and not client.cast_ballot(args.vote, args.choice):
         return False
+    if getattr(args, "tally", False) and not client.send_tally_share(share):
+        return False
     return True
 
 
@@ -795,7 +846,7 @@ def main() -> None:
         log.error("cannot load key material (%s); the founder must issue it first", exc)
         raise SystemExit(1) from exc
     share = None
-    if args.share_check or args.send_share:
+    if args.share_check or args.send_share or args.tally:
         try:
             share = load_share(args.share_file or directory / SHARE_FILE, args.name)
         except (OSError, ValueError) as exc:

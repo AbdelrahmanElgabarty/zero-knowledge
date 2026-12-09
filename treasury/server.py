@@ -56,8 +56,10 @@ SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
 # Signed requests that are answered with stored data: request op -> reply op.
-FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault"}
+FETCH_REPLIES = {"get-commitments": "commitments", "get-vault": "vault", "get-tally": "tally"}
 SHARE_KEYS = ("d", "T1", "T2", "z")   # the body of a decryption-share request
+TALLY_SHARE_KEYS = {"vote", *SHARE_KEYS}   # the body of a tally-share request
+PASS_THRESHOLD = 3   # M3: "the request passes if T is at least 3"
 BALLOT_KEYS = {"vote", "c1", "c2", "ballot_sig"}   # the body of a ballot request
 LOWER_HEX = re.compile(r"[0-9a-f]+")
 ELEMENT_HEX_DIGITS = (P.bit_length() + 3) // 4   # longest R or z that can be valid
@@ -178,6 +180,8 @@ class Vote:
     requester: str
     request: dict                                 # the accepted "spend" request
     ballots: dict = field(default_factory=dict)   # name -> (c_1, c_2)
+    tally: tuple | None = None   # (C_1, C_2), once all n members have voted
+    shares: dict = field(default_factory=dict)    # i -> DecryptionShare of C_1
 
 
 class ServerState:
@@ -265,6 +269,31 @@ class ServerState:
                 return "second"
             self.vote.ballots[name] = (c1, c2)
             return "stored"
+
+    def start_tally(self, n: int) -> Vote | None:
+        """If the current vote has all n ballots and no tally yet, multiply them:
+        C_1 = product of c_1, C_2 = product of c_2 mod p. Returns the vote then."""
+        with self.lock:
+            vote = self.vote
+            if vote is None or vote.tally is not None or len(vote.ballots) != n:
+                return None
+            C1 = C2 = 1
+            for c1, c2 in vote.ballots.values():
+                C1, C2 = C1 * c1 % P, C2 * c2 % P
+            vote.tally = (C1, C2)
+            return vote
+
+    def add_tally_share(self, number: int, share: DecryptionShare):
+        """Add a share of C_1 to the current vote: the count of shares, "closed" (not
+        the current vote, or no tally yet) or None (this member already sent one)."""
+        with self.lock:
+            vote = self.vote
+            if vote is None or vote.number != number or vote.tally is None:
+                return "closed"
+            if share.i in vote.shares:
+                return None
+            vote.shares[share.i] = share
+            return len(vote.shares)
 
     def accept_request(self, name: str, public_key, request: dict) -> bool:
         """Verify and record one request; check and update of seq are one step."""
@@ -667,6 +696,11 @@ class Server:
             return self.send_commitments(session)
         if request["op"] == "get-vault":
             return self.send_vault(session)
+        if request["op"] == "get-tally":
+            return self.send_tally(session)
+        if request["op"] == "tally-share":
+            return {"op": "request-result",
+                    "ok": self.collect_tally_share(session, request["body"])}
         if request["op"] == "complaint":
             self.log_complaint(session, sig)
         if request["op"] == "spend":
@@ -724,7 +758,104 @@ class Server:
         if result == "second":
             return refused("a ballot from this member is already stored")
         self.log.info("ballot from %s: %s -> signature OK, elements OK, ACCEPTED", name, shown)
+        vote = self.state.start_tally(commitments["n"])
+        if vote is not None:
+            C1, C2 = vote.tally
+            self.log.info("vote %d: all n=%d ballots are in -> tally C1=%s C2=%s (products of "
+                          "the c1 and c2 of every ballot; no single ballot is decrypted)",
+                          vote.number, commitments["n"], short(C1), short(C2))
         return True
+
+    def send_tally(self, session: Session) -> dict:
+        """The reply to an accepted get-tally request: the current vote's C_1 and C_2."""
+        vote = self.state.vote
+        if vote is None or vote.tally is None:
+            self.log.warning("%s: get-tally -> nothing sent: %s", session.name,
+                             "no vote is open" if vote is None else
+                             f"vote {vote.number} has {len(vote.ballots)} ballots, not all n yet")
+            return {"op": "tally", "ok": False}
+        C1, C2 = vote.tally
+        self.log.info("%s: get-tally received -> sent vote=%d C1=%s C2=%s", session.name,
+                      vote.number, short(C1), short(C2))
+        return {"op": "tally", "vote": vote.number, "C1": format(C1, "x"),
+                "C2": format(C2, "x")}
+
+    def collect_tally_share(self, session: Session, body: dict) -> bool:
+        """An accepted "tally-share" request: the same checks as a decryption share
+        (M2), with C_1 of the current vote in place of the vault's c_1. Store it only
+        if its proof is good; with t shares, combine them and find T."""
+        number = body.get("vote")
+        shown = f"vote={number!r:.20} " + " ".join(
+            f"{key}={wire_short(body[key]) if key in body else '(missing)'}"
+            for key in SHARE_KEYS)
+
+        def refused(why: str) -> bool:
+            self.log.warning("%s: tally share from %s: %s -> REFUSED: %s",
+                             session.name, session.name, shown, why)
+            return False
+
+        if set(body) != TALLY_SHARE_KEYS or type(number) is not int:
+            return refused("the body must have exactly the keys vote, d, T1, T2, z")
+        values = {}
+        for key in SHARE_KEYS:
+            value = parse_hex(body[key], ELEMENT_HEX_DIGITS)
+            if value is None or format(value, "x") != body[key]:
+                return refused(f"{key} is not lowercase hex without leading zeros "
+                               f"(at most {ELEMENT_HEX_DIGITS} digits)")
+            values[key] = value
+        for key in ("d", "T1", "T2"):
+            if not is_valid_element(values[key]):
+                return refused(f"{key} is not a group element")
+        if values["z"] >= Q:
+            return refused("z is not below q")
+        stored, vote = self.state.commitments, self.state.vote
+        if stored is None:
+            return refused("no commitments are stored")
+        if vote is None or vote.number != number or vote.tally is None:
+            return refused("this vote is not open, or not all n ballots are in")
+        i = int(session.name[1:])  # the name is M<number>, checked in the handshake
+        if not 1 <= i <= stored["n"]:
+            return refused(f"member {i} is not one of the n={stored['n']} members")
+        C1, C2 = vote.tally
+        h_i = verification_key(i, [int(value, 16) for value in stored["C"]], P, Q)
+        proof = {key: body[key] for key in SHARE_KEYS}
+        proof_ok, _ = verify_dec_share(i, C1, h_i, proof)
+        if not proof_ok:
+            self.log.warning("tally share from %s: vote=%d C1=%s d=%s proof FAILED, rejected",
+                             session.name, number, short(C1), wire_short(body["d"]))
+            return False
+        count = self.state.add_tally_share(number, DecryptionShare(i, **values))
+        if count == "closed":
+            return refused("this vote is not open, or not all n ballots are in")
+        if count is None:
+            return refused("this member already sent a share for this vote, the first is kept")
+        t = stored["t"]
+        self.log.info("%s: tally share from %s: %s -> proof OK, stored, shares collected: %d, "
+                      "t=%d", session.name, session.name, shown, count, t)
+        if count < t:
+            self.log.info("vote %d: %d of t=%d tally shares, fewer than t: no result yet",
+                          number, count, t)
+        elif count == t:
+            self.decide_vote(number, stored["n"])
+        return True
+
+    def decide_vote(self, number: int, n: int) -> None:
+        """The vote has just reached t accepted shares of C_1: combine them into
+        g^T = C_2 / C_1^s, find T by trying 0, 1, ..., n, and log the result."""
+        vote = self.state.vote
+        if vote is None or vote.number != number:
+            return
+        shares = dict(vote.shares)
+        S = sorted(shares)
+        g_T = combine(vote.tally[1], {i: share.d for i, share in shares.items()}, S)
+        T = next((k for k in range(n + 1) if pow(G, k, P) == g_T), None)
+        if T is None:
+            self.log.warning("vote %d: tally with S=%s: g^T=%s is not g^0 .. g^%d: no result",
+                             number, S, short(g_T), n)
+            return
+        self.log.info("vote %d: tally with S=%s: g^T=%s, T=%d yes votes of n=%d -> %s "
+                      "(passes if T >= %d)", number, S, short(g_T), T, n,
+                      "PASSED" if T >= PASS_THRESHOLD else "REJECTED", PASS_THRESHOLD)
 
     def open_vault(self, session: Session, request: dict) -> bool:
         """An accepted "open" request: start a new opening. The body is not looked at."""
