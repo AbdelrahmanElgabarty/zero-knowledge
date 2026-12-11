@@ -13,6 +13,7 @@ from treasury.config import G, GROUP, P, Q, program_dir
 from treasury.encoding import to_hex
 from treasury.login import register_login_secret
 from treasury.server import Server
+from treasury.voting import sign_ballot
 
 from tests.test_founder import InTempRuntime
 from tests.test_server import Log, ServerTestCase
@@ -80,6 +81,41 @@ class BadShareIsNotAcceptedTests(OpeningTestCase):
         self.assertEqual(member.rejection_reason({"reason": "proof failed"}), "proof failed")
         for reply in ({}, {"reason": 4}, {"reason": "a\nfake line"}, {"reason": ""}):
             self.assertEqual(member.rejection_reason(reply), "the server gave no reason")
+
+
+class BadBallotIsNotAcceptedTests(OpeningTestCase):
+    def open_vote(self):
+        self.setup_treasury()
+        peer = self.logged_in_member("M3")
+        self.assertTrue(peer.ask(self.signed(peer, "spend", {"amount": 5, "reason": "x"}))["ok"])
+        return peer, self.server.state.vote.number
+
+    def ballot(self, peer, number):
+        c1, c2 = to_hex(pow(G, 7, P)), to_hex(pow(G, 9, P))
+        sig = sign_ballot(peer.identity.private_key, GROUP, "M3", number, c1, c2)
+        return {"vote": number, "c1": c1, "c2": c2, "ballot_sig": sig}
+
+    def test_a_changed_ballot_is_not_logged_as_accepted_or_put_in_the_ledger(self):
+        peer, number = self.open_vote()
+        body = self.ballot(peer, number)
+        body["c2"] = to_hex(pow(G, 10, P))   # no longer what was signed
+        ledger = list(self.server.state.ledger)
+        del self.log.lines[:]
+        reply = peer.ask(self.signed(peer, "ballot", body))
+        self.assertEqual(reply, {"op": "request-result", "ok": False,
+                                 "reason": "signature FAILED"})
+        self.assertEqual(self.server.state.ledger, ledger)
+        self.assertNotIn("ACCEPTED", self.log_text())
+        self.assertIn("ballot from M3: ", self.log_text())
+        self.assertIn("-> signature FAILED, rejected", self.log_text())
+
+    def test_a_good_ballot_is_in_the_ledger_and_a_second_one_is_not(self):
+        peer, number = self.open_vote()
+        self.assertTrue(peer.ask(self.signed(peer, "ballot", self.ballot(peer, number)))["ok"])
+        self.assertEqual(self.server.state.ledger[-1]["op"], "ballot")
+        ledger = list(self.server.state.ledger)
+        self.assertFalse(peer.ask(self.signed(peer, "ballot", self.ballot(peer, number)))["ok"])
+        self.assertEqual(self.server.state.ledger, ledger)
 
 
 class WhichRequestCheckFailedTests(ServerTestCase):

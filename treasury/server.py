@@ -718,8 +718,8 @@ class Server:
         """The message is the request itself: {"op", "seq", "body", "sig"}.
         get-commitments and get-vault are such requests; their replies carry the
         stored commitments or vault. For open, ok is also false when the accepted
-        request's operation is refused. A decryption-share or tally-share is added
-        to the ledger only after its share and proof have been checked."""
+        request's operation is refused. A decryption-share, tally-share or ballot is
+        added to the ledger only after it has been checked."""
         request = message
         sig = short_sig(request.get("sig"))
         refused = {"op": FETCH_REPLIES.get(request.get("op"), "request-result"), "ok": False}
@@ -735,6 +735,8 @@ class Server:
             return self.share_reply(self.collect_share(session, request))
         if request["op"] == "tally-share":
             return self.share_reply(self.collect_tally_share(session, request))
+        if request["op"] == "ballot":
+            return self.share_reply(self.collect_ballot(session, request))
         self.accept_into_ledger(session, request)
         if request["op"] == "get-commitments":
             return self.send_commitments(session)
@@ -746,9 +748,6 @@ class Server:
             self.log_complaint(session, sig)
         if request["op"] == "spend":
             self.open_vote(session, request)
-        if request["op"] == "ballot":
-            return {"op": "request-result",
-                    "ok": self.collect_ballot(session, request["body"])}
         if request["op"] == "open":
             return {"op": "request-result", "ok": self.open_vault(session, request)}
         return {"op": "request-result", "ok": True}
@@ -763,8 +762,8 @@ class Server:
         self.log_request(session, request, "signature OK, ACCEPTED, added to ledger")
 
     def share_reply(self, problem: str | None) -> dict:
-        """The reply to a share: a refusal says why (not under --weak no-proof,
-        whose messages stay as they were)."""
+        """The reply to a share or ballot: a refusal says why (not under --weak
+        no-proof, whose messages stay as they were)."""
         if problem is None:
             return {"op": "request-result", "ok": True}
         reply = {"op": "request-result", "ok": False}
@@ -778,17 +777,19 @@ class Server:
         self.log.info("%s: spending request from %s -> opened vote number %d",
                       session.name, session.name, vote.number)
 
-    def collect_ballot(self, session: Session, body: dict) -> bool:
-        """An accepted "ballot" request: check its form, signature and group elements,
-        and store it as this member's one ballot for that vote."""
+    def collect_ballot(self, session: Session, request: dict) -> str | None:
+        """A correctly signed "ballot" request: check the ballot's form, signature and
+        group elements, and store it (and add the request to the ledger) as this
+        member's one ballot for that vote. Returns None if accepted, else why not."""
+        body = request["body"]
         name = session.name
         number = body.get("vote")
         shown = (f"vote={number!r:.20} c1={wire_short(body.get('c1'))} "
                  f"c2={wire_short(body.get('c2'))} sig={short_sig(body.get('ballot_sig'))}")
 
-        def refused(why: str) -> bool:
+        def refused(why: str) -> str:
             self.log.warning("ballot from %s: %s -> %s, rejected", name, shown, why)
-            return False
+            return why
 
         if set(body) != BALLOT_KEYS or type(number) is not int:
             return refused("wrong fields")
@@ -812,6 +813,7 @@ class Server:
             return refused("this vote is not open")
         if result == "second":
             return refused("a ballot from this member is already stored")
+        self.accept_into_ledger(session, request)
         self.log.info("ballot from %s: %s -> signature OK, elements OK, ACCEPTED", name, shown)
         vote = self.state.start_tally(number, commitments["n"])
         if vote is not None:
@@ -819,7 +821,7 @@ class Server:
             self.log.info("vote %d: all n=%d ballots are in -> tally C1=%s C2=%s (products of "
                           "the c1 and c2 of every ballot; no single ballot is decrypted)",
                           vote.number, commitments["n"], short(C1), short(C2))
-        return True
+        return None
 
     def send_tally(self, session: Session) -> dict:
         """The reply to an accepted get-tally request: C_1 and C_2 of the oldest vote

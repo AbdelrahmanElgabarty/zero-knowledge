@@ -82,8 +82,8 @@ def describe(value) -> str:
 
 
 def rejection_reason(reply: dict) -> str:
-    """Why the server refused a share, as it says in its reply; only text that
-    fits on one log line is shown."""
+    """Why the server refused a share or ballot, as it says in its reply; only text
+    that fits on one log line is shown."""
     reason = reply.get("reason")
     if isinstance(reason, str) and reason and reason.isprintable():
         return reason[:200]
@@ -662,11 +662,12 @@ class MemberClient:
             "c2": c2_hex,
             "ballot_sig": ballot_sig,
         }
-        ok = self._signed_request("ballot", body, "request-result").get("ok") is True
+        reply = self._signed_request("ballot", body, "request-result")
+        ok = reply.get("ok") is True
         self.log.info("ballot %s: vote=%d c1=%s c2=%s ballot_sig=%s -> %s",
                       self.identity.name, vote_number, short(c1_hex), short(c2_hex),
                       short_sig(ballot_sig),
-                      "ACCEPTED" if ok else "REJECTED")
+                      "ACCEPTED" if ok else f"REJECTED ({rejection_reason(reply)})")
         return ok
     
     def get_tally(self) -> tuple[int, int, int]:
