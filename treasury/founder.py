@@ -208,11 +208,11 @@ def verify_commitments_signature(founder_public_key, t: int, n: int,
 
 
 def sign_vault(founder_key, c1: int, c2: int, encrypted_file: bytes) -> dict:
-    """Build and sign the upload-vault message."""
+    """Build and sign the upload-vault message: the founder signs the canonical
+    bytes of ["vault", GROUP, c1, c2, file], with the encrypted file as hex."""
     c1_hex = to_hex(c1)
     c2_hex = to_hex(c2)
-    file_hash_hex = sha256(encrypted_file).hex()
-    signed_bytes = canonical_json(["vault", GROUP, c1_hex, c2_hex, file_hash_hex])
+    signed_bytes = canonical_json(["vault", GROUP, c1_hex, c2_hex, encrypted_file.hex()])
     sig = founder_key.sign(signed_bytes, ec.ECDSA(hashes.SHA256())).hex()
     return {
         "op": "upload-vault",
@@ -225,8 +225,8 @@ def sign_vault(founder_key, c1: int, c2: int, encrypted_file: bytes) -> dict:
 
 def verify_vault_signature(founder_public_key, c1_hex: str, c2_hex: str,
                            encrypted_file: bytes, sig_hex: str) -> bool:
-    """Verify the founder's ECDSA signature on ["vault", GROUP, c1, c2, SHA256(file)]."""
-    signed_bytes = canonical_json(["vault", GROUP, c1_hex, c2_hex, sha256(encrypted_file).hex()])
+    """Verify the founder's ECDSA signature on ["vault", GROUP, c1, c2, file]."""
+    signed_bytes = canonical_json(["vault", GROUP, c1_hex, c2_hex, encrypted_file.hex()])
     try:
         founder_public_key.verify(bytes.fromhex(sig_hex), signed_bytes,
                                   ec.ECDSA(hashes.SHA256()))
@@ -270,8 +270,8 @@ def create_and_upload_vault(sock: socket.socket, founder_key, h: int,
     message = sign_vault(founder_key, c1, c2, encrypted_file)
     reply = send_upload(sock, message)
     ok = reply.get("ok") is True
-    log.info("upload-vault (c1=%s, c2=%s, file_sha256=%s, sig=%s): %s",
-             short(c1), short(c2), short(sha256(encrypted_file)),
+    log.info("upload-vault (c1=%s, c2=%s, file=%s (%d bytes), sig=%s): %s",
+             short(c1), short(c2), encrypted_file.hex()[:8], len(encrypted_file),
              short_sig(message["sig"]), "ACCEPTED" if ok else "REJECTED")
     if not ok:
         raise RuntimeError("server rejected upload-vault")

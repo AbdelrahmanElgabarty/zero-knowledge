@@ -381,6 +381,16 @@ class FounderVaultTests(InTempRuntime):
             founder_key.public_key(), msg["c1"], msg["c2"], encrypted_file, msg["sig"]))
         self.assertFalse(founder.verify_vault_signature(
             founder_key.public_key(), msg["c1"], msg["c2"], b"tampered", msg["sig"]))
+        # The signed bytes are the canonical JSON of ["vault", GROUP, c1, c2, file]
+        # (Overview: GROUP in every signed message, one encoding for everything signed).
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from treasury.config import GROUP
+        from treasury.encoding import canonical_json
+        founder_key.public_key().verify(
+            bytes.fromhex(msg["sig"]),
+            canonical_json(["vault", GROUP, msg["c1"], msg["c2"], encrypted_file.hex()]),
+            ec.ECDSA(hashes.SHA256()))
 
     def test_upload_vault_on_same_connection_and_decrypt_with_t_shares(self):
         import threading

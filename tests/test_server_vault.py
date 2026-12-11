@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from treasury import certificates, framing
 from treasury.config import G, GROUP, MAX_FRAME_BYTES, P, Q
-from treasury.encoding import canonical_json, sha256, short_sig, to_hex
+from treasury.encoding import canonical_json, short_sig, to_hex
 from treasury.login import register_login_secret
 from treasury.requests import sign_request
 
@@ -26,7 +26,7 @@ class VaultTestCase(CommitmentTestCase):
         c1 = element() if c1 is None else c1
         c2 = element() if c2 is None else c2
         data = secrets.token_bytes(200) if data is None else data
-        transcript = ["vault", group, c1, c2, sha256(data).hex()]
+        transcript = ["vault", group, c1, c2, data.hex()]
         sig = (key or self.founder).sign(canonical_json(transcript),
                                          ec.ECDSA(hashes.SHA256())).hex()
         return {"op": "upload-vault", "c1": c1, "c2": c2, "file": data.hex(), "sig": sig}
@@ -53,7 +53,7 @@ class StoreAndServeTests(VaultTestCase):
         # A member can verify the founder's signature itself.
         self.founder.public_key().verify(
             bytes.fromhex(reply["sig"]),
-            canonical_json(["vault", GROUP, reply["c1"], reply["c2"], sha256(data).hex()]),
+            canonical_json(["vault", GROUP, reply["c1"], reply["c2"], data.hex()]),
             ec.ECDSA(hashes.SHA256()))
         # Later server code reads the same values.
         self.assertEqual(self.server.state.vault,
@@ -62,7 +62,7 @@ class StoreAndServeTests(VaultTestCase):
         items = f"c1={message['c1'][:8]} c2={message['c2'][:8]} file={message['file'][:8]}"
         text = self.log_text()
         self.assertIn(f"founder upload: upload-vault received: {items} (500 bytes) "
-                      f"SHA-256={sha256(data).hex()[:8]} sig={short_sig(message['sig'])}", text)
+                      f"sig={short_sig(message['sig'])}", text)
         self.assertIn(f"M1: get-vault received -> sent {items} (500 bytes) "
                       f"sig={short_sig(message['sig'])}", text)
         # Values are cut short: no log line carries a whole item.

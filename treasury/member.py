@@ -554,7 +554,7 @@ class MemberClient:
 
     def get_vault_c1(self) -> int:
         """Fetch the vault with a signed get-vault request and return its c_1, after
-        checking the founder's signature over ["vault", GROUP, c1, c2, SHA-256(file)].
+        checking the founder's signature over ["vault", GROUP, c1, c2, file].
         Without that check a dishonest server could hand us any c_1 to decrypt."""
         vault = self._signed_request("get-vault", {}, "vault")
         if vault.get("ok") is False:
