@@ -128,7 +128,7 @@ Interactive login
 M -> S  {"op": "login-interactive", "R"}
 S -> M  {"op": "login-challenge", "e"}
 M -> S  {"op": "login-proof", "z"}                     S checks g^z = R * X_M^e
-S -> M  {"op": "login-result", "ok"}                   "login (interactive): R=.. e=.. z=.. -> OK"
+S -> M  {"op": "login-result", "ok"}                   "login (interactive): .. g^z = R*X^e: OK"
 
 Non-interactive login
 M -> S  {"op": "login-noninteractive-start"}
@@ -159,7 +159,7 @@ F       erases s, a_1..a_(t-1), u, r                   "erased setup secrets"
 Share check / complaint (--share-check; also run before every share is sent)
 M -> S  get-commitments {}
 S -> M  {"op": "commitments", "t", "n", "C", "sig"}    M checks the founder's signature
-M       checks g^(s_i) = h_i                           "share check M4: ... : OK" or "FAILED"
+M       checks g^(s_i) = h_i                           "share check M4: .. g^(s_4) = h_4: OK" (or FAILED)
   only if FAILED:
 M -> S  complaint {}                                   S: "received a complaint from member M4"
 M       "refuses to take part in any opening"
@@ -172,7 +172,8 @@ M -> S  get-vault {}
 S -> M  {"op": "vault", "c1", "c2", "file", "sig"}     M checks the founder's signature
 M -> S  decryption-share {"d", "T1", "T2", "z"}
         S checks g^z = T1 * h_i^e  and  c_1^z = T2 * d_i^e
-        "proof OK, stored"  or  "proof FAILED, rejected"
+        "proof OK, stored .. g^z = T1*h_i^e and c1^z = T2*d^e: OK"
+     or "proof FAILED, rejected; g^z = T1*h_i^e and c1^z = T2*d^e: FAILED"
 S -> M  {"op": "request-result", "ok"}                 plus "reason" when refused
   at t accepted shares:
 S       lambda_i, D, m = c_2 * D^(-1), file key, decrypts       "vault opened: .. sha256=.."
@@ -213,4 +214,4 @@ S       combines to g^T = C_2 / C_1^s, tries T = 0..n
 |---|---|---|---|
 | **A1**, unsigned handshake (mandatory) | Sit between M1 and the server and read everything, including M1's login. | `--weak unsigned-handshake`: nobody signs or checks the handshake, so she makes her own with each side. | The server signs `["hs-server", GROUP, name, X, Y]`; M1 rejects hers with `server signature MISSING`. |
 | **A5**, cheating member (mandatory) | As M3, send `d_3·g` so the vault does not open and nobody can tell who cheated. | `--weak no-proof`: shares are `d_i` alone, so the server cannot check them. | Each share needs the proof `T1, T2, z`; M3's gets `proof FAILED, rejected` and another member replaces M3. |
-| **A6**, dishonest founder (bonus) | As the founder, give M4 a bad share (`s_4 + 1`) so openings that use M4 fail. | `--weak no-share-check`: M4 does not compare `g^(s_4)` with `h_4`. | The share check fails at setup; M4 sends a signed complaint and refuses to take part. |
+| **A6**, dishonest founder (bonus) | As the founder (`founder --cheat M4`), give M4 a bad share (`s_4 + 1`) so openings that use M4 fail. | `--weak no-share-check` on the members: M4 does not compare `g^(s_4)` with `h_4`. | Without `--weak`, the same cheating founder is caught: M4's share check fails at setup; M4 sends a signed complaint and refuses to take part. |
