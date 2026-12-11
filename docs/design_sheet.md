@@ -78,7 +78,7 @@ ICS505 Cryptography, German International University
 | Vault file contents (`--vault-file` or a default text) | Founder | Founder; the server after an opening | Before `founder --vault` | Secret |
 | File nonce (random 12 bytes) | Founder | Everyone | Vault creation | Public |
 | Encrypted file: nonce and AES-256-GCM ciphertext (associated data `GROUP`) | Founder | Everyone (stored on the server) | Vault creation | Public |
-| Founder signature on `["vault", GROUP, c1, c2, SHA-256(file)]` | Founder | Everyone | `upload-vault` | Public |
+| Founder signature on `["vault", GROUP, c1, c2, file]` (`file` = the encrypted file as hex) | Founder | Everyone | `upload-vault` | Public |
 | Decryption share `d_i = c_1^(s_i)` | Mi | Mi and server (sent in the channel) | Each opening | Secret: any t of them give `m` |
 | `w` (proof nonce) | Mi | Mi only | Fresh for every proof | Secret |
 | `T1 = g^w`, `T2 = c_1^w` | Derived from `w` | Mi and server | Every proof | Public |
