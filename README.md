@@ -342,3 +342,43 @@ python -m treasury.member --name M4 --register --share-check
  
 Step by step: `docs/A6_RUNBOOK.md`.
  
+ ## Milestone 3: Private spending vote
+ 
+Prerequisite: the Milestone 2 setup is done and the server is still running
+(fresh start, `python -m treasury.server`, `python -m treasury.founder --vault --t 3 --n 5`).
+One terminal per program, from the repo root, with `.venv` active. Logs are in `runtime/logs/`.
+ 
+### Run the vote
+```bash
+# 1. M1 sends a spending request; the server opens a vote and logs its number N
+python -m treasury.member --name M1 --spend 50 --reason pizza
+grep "opened vote number" runtime/logs/server.log          # read N at the end of the line
+ 
+# 2. all five members vote with an encrypted ballot (replace N; --vote and --choice go together)
+python -m treasury.member --name M1 --vote N --choice yes
+python -m treasury.member --name M2 --vote N --choice yes
+python -m treasury.member --name M3 --vote N --choice yes
+python -m treasury.member --name M4 --vote N --choice no
+python -m treasury.member --name M5 --vote N --choice no
+ 
+# 3. three members send their tally shares (any three work)
+python -m treasury.member --name M1 --tally
+python -m treasury.member --name M3 --tally
+python -m treasury.member --name M5 --tally
+ 
+# 4. the result is only in the server log
+grep "yes votes of n=" runtime/logs/server.log
+```
+The request passes if T (the number of yes votes) is at least 3. A member that registered
+before the server was restarted needs `--register` once (the server forgets registrations).
+ 
+### Check that no vote appears in the clear
+```bash
+grep -n -i -E "choice|v *= *[01]\b|voted (yes|no)|vote (yes|no)" runtime/logs/*.log   # expect no output
+grep -n "yes" runtime/logs/*.log                  # only the server's "T=.. yes votes of n=.." line
+```
+Automatic check: `python -m unittest tests.test_vote_log_privacy`.
+ 
+### Other thresholds
+`python -m treasury.founder --vault --t 2 --n 4`, then members M1 to M4 vote and two send `--tally`.
+ 
