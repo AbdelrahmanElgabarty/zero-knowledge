@@ -159,12 +159,12 @@ class ProofTests(TallyTestCase):
         self.assertFalse(c._signed_request("tally-share", good, "request-result")["ok"])
         self.assertIn("already sent a share", self.lines("tally share from M2")[-1])
 
-    def test_a_new_spending_request_drops_the_old_tally(self):
+    def test_a_new_spending_request_keeps_the_earlier_tally(self):
         self.vote((1, 2, 3))
-        c, body = self.raw_share(1)
         self.assertTrue(self.client("M2").send_request("spend", {"amount": 9, "reason": "y"}))
-        self.assertFalse(c._signed_request("tally-share", body, "request-result")["ok"])
-        self.assertIn("this vote is not open", self.lines("tally share from M1")[-1])
+        self.assertEqual(self.client("M3").get_tally()[0], self.number)
+        self.tally([1, 2, 3])
+        self.assertIn(f"vote {self.number}: tally with S=[1, 2, 3]", self.results()[0])
 
 
 class OtherTAndNTests(TallyTestCase):

@@ -107,4 +107,3 @@ def lagrange_coefficient(i: int, selected_indices: list[int], q: int) -> int:
         numerator = numerator * j % q
         denominator = denominator * (j - i) % q
     return numerator * pow(denominator, -1, q) % q
- 

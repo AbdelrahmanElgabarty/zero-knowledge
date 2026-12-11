@@ -2,7 +2,7 @@
 (Milestone 1), the founder's signed commitments and vault, and the members'
 requests to open the vault with their decryption shares (Milestone 2).
 
-    python -m treasury.server [--weak unsigned-handshake|fixed-nonce|short-challenge|no-nonce|no-proof]
+    python -m treasury.server [--weak unsigned-handshake|no-proof|no-encryption]
 
 One thread per connection. The first frame decides what the connection is:
 
@@ -11,8 +11,6 @@ One thread per connection. The first frame decides what the connection is:
   authenticated by the founder's signature on it. Nothing else can be done there.
 - Anything else must start a member's handshake. It runs once, and then the server
   answers encrypted messages until the member hangs up or sends something bad.
-
-The messages are described in docs/WIRE_PROTOCOL.md.
 """
 import argparse
 import json
@@ -50,8 +48,7 @@ from .voting import verify_ballot
 # "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
 NO_ENCRYPTION = "no-encryption"
 NO_PROOF = "no-proof"   # attack A5: a decryption share is d alone and is not checked
-SERVER_WEAKNESSES = {"unsigned-handshake", "fixed-nonce", "short-challenge", "no-nonce",
-                     NO_ENCRYPTION, NO_PROOF}
+SERVER_WEAKNESSES = {"unsigned-handshake", NO_ENCRYPTION, NO_PROOF}
 
 MEMBER_NAME = re.compile(r"M[1-9][0-9]*")
 UPLOAD_OPS = {"upload-commitments", "upload-vault"}
@@ -116,22 +113,14 @@ MAX_OUTSTANDING_NONCES = 10_000
 class NonceBook:
     """The nonces N handed out for non-interactive login.
 
-    Secure mode: N is random, and consume(N) works once per issued N, so a
-    replayed N is refused. fixed-nonce: the same N is issued every time and
-    never used up. no-nonce: N is always 0 and nothing is checked.
+    N is random, and consume(N) works once per issued N, so a replayed N is refused.
     """
 
-    def __init__(self, weak: str | None = None):
-        self.weak = weak
+    def __init__(self):
         self.outstanding = {}   # issued, unused N; a dict keeps insertion order
-        self.fixed = secrets.randbits(128)
         self.lock = threading.Lock()
 
     def issue(self) -> int:
-        if self.weak == "fixed-nonce":
-            return self.fixed
-        if self.weak == "no-nonce":
-            return 0
         with self.lock:
             while True:
                 N = secrets.randbits(128)
@@ -143,9 +132,7 @@ class NonceBook:
                     return N
 
     def consume(self, N: int) -> bool:
-        """True if N was issued and not used yet; a secure N is then used up."""
-        if self.weak in ("fixed-nonce", "no-nonce"):
-            return True
+        """True if N was issued and not used yet; it is then used up."""
         with self.lock:
             if N in self.outstanding:
                 del self.outstanding[N]
@@ -187,17 +174,21 @@ class Vote:
 class ServerState:
     """What the server remembers between connections (in memory only)."""
 
-    def __init__(self, weak: str | None = None):
+    def __init__(self):
         self.registered = {}      # name -> X_M, the first one received
         self.last_seq = {}        # name -> last accepted request number
         self.ledger = []          # accepted requests, in order
         self.commitments = None   # {"t", "n", "C", "sig"} as the founder uploaded them
         self.vault = None         # {"c1", "c2", "file", "sig"} as the founder uploaded them
         self.opening = None       # the current Opening; read it with current_opening()
-        self.vote = None          # the current Vote; a new spending request replaces it
-        self.vote_numbers = set()   # every vote number used, so none is used twice
-        self.nonces = NonceBook(weak)
+        self.votes = {}           # number -> Vote, one per spending request, oldest first
+        self.nonces = NonceBook()
         self.lock = threading.Lock()
+
+    @property
+    def vote(self) -> Vote | None:
+        """The most recently opened vote."""
+        return next(reversed(self.votes.values()), None)
 
     def register(self, name: str, X_M: int) -> bool:
         with self.lock:
@@ -249,32 +240,32 @@ class ServerState:
             return Opening(self.opening.requester, self.opening.request,
                            dict(self.opening.shares))
 
-    def start_vote(self, requester: str, request: dict) -> tuple:
-        """Open a vote with a fresh number. Returns (new vote, the one it replaces)."""
+    def start_vote(self, requester: str, request: dict) -> Vote:
+        """Open a vote with a fresh number."""
         with self.lock:
             number = secrets.randbits(32)
-            while number in self.vote_numbers:
+            while number in self.votes:
                 number = secrets.randbits(32)
-            self.vote_numbers.add(number)
-            earlier, self.vote = self.vote, Vote(number, requester, request)
-            return self.vote, earlier
+            self.votes[number] = Vote(number, requester, request)
+            return self.votes[number]
 
     def add_ballot(self, number: int, name: str, c1: int, c2: int) -> str:
-        """Store one ballot: "stored", "closed" (not the current vote) or "second"
+        """Store one ballot: "stored", "closed" (no vote has this number) or "second"
         (this member already has one, which is kept)."""
         with self.lock:
-            if self.vote is None or self.vote.number != number:
+            vote = self.votes.get(number)
+            if vote is None:
                 return "closed"
-            if name in self.vote.ballots:
+            if name in vote.ballots:
                 return "second"
-            self.vote.ballots[name] = (c1, c2)
+            vote.ballots[name] = (c1, c2)
             return "stored"
 
-    def start_tally(self, n: int) -> Vote | None:
-        """If the current vote has all n ballots and no tally yet, multiply them:
+    def start_tally(self, number: int, n: int) -> Vote | None:
+        """If this vote has all n ballots and no tally yet, multiply them:
         C_1 = product of c_1, C_2 = product of c_2 mod p. Returns the vote then."""
         with self.lock:
-            vote = self.vote
+            vote = self.votes.get(number)
             if vote is None or vote.tally is not None or len(vote.ballots) != n:
                 return None
             C1 = C2 = 1
@@ -283,12 +274,21 @@ class ServerState:
             vote.tally = (C1, C2)
             return vote
 
-    def add_tally_share(self, number: int, share: DecryptionShare):
-        """Add a share of C_1 to the current vote: the count of shares, "closed" (not
-        the current vote, or no tally yet) or None (this member already sent one)."""
+    def vote_to_tally(self, t: int) -> Vote | None:
+        """The oldest vote that has a tally and still needs shares; if none does,
+        the latest vote."""
         with self.lock:
-            vote = self.vote
-            if vote is None or vote.number != number or vote.tally is None:
+            for vote in self.votes.values():
+                if vote.tally is not None and len(vote.shares) < t:
+                    return vote
+            return self.vote
+
+    def add_tally_share(self, number: int, share: DecryptionShare):
+        """Add a share of C_1 to a vote: the count of shares, "closed" (no such
+        vote, or no tally yet) or None (this member already sent one)."""
+        with self.lock:
+            vote = self.votes.get(number)
+            if vote is None or vote.tally is None:
                 return "closed"
             if share.i in vote.shares:
                 return None
@@ -339,7 +339,7 @@ class Server:
         self.identity = identity
         self.log = log
         self.weak = weak
-        self.state = ServerState(weak)
+        self.state = ServerState()
         self.listener = socket.create_server((host, port))
         self.port = self.listener.getsockname()[1]
         self.closed = False
@@ -531,11 +531,10 @@ class Server:
                                               "is missing or not a group element")
         if session.name not in self.state.registered:
             return self.login_failed(session, "no login key registered")
-        bits = 8 if self.weak == "short-challenge" else 128
         session.R = R
-        session.e = secrets.randbits(bits)
-        self.log.info("%s: login (interactive): R=%s stored, challenge e=%s%s", session.name,
-                      short(R), short(session.e), " (SHORT, weak)" if bits == 8 else "")
+        session.e = secrets.randbits(128)
+        self.log.info("%s: login (interactive): R=%s stored, challenge e=%s", session.name,
+                      short(R), short(session.e))
         return {"op": "login-challenge", "e": format(session.e, "x")}
 
     def on_login_proof(self, session: Session, message: dict) -> dict:
@@ -561,9 +560,8 @@ class Server:
 
     def on_nonce_proof(self, session: Session, message: dict) -> dict:
         N, session.N = session.N, None
-        if N is None and self.weak != "no-nonce":
+        if N is None:
             return self.login_failed(session, "proof without an issued nonce")
-        N = 0 if N is None else N
         if not self.state.nonces.consume(N):
             return self.login_failed(session, f"nonce N={short(N)} already used or never issued")
         R = parse_hex(message.get("R"), ELEMENT_HEX_DIGITS)
@@ -717,15 +715,13 @@ class Server:
 
     def open_vote(self, session: Session, request: dict) -> None:
         """An accepted spending request: open a new vote on it."""
-        vote, earlier = self.state.start_vote(session.name, request)
-        discarded = "" if earlier is None else (
-            f"; vote {earlier.number} discarded with {len(earlier.ballots)} ballots")
-        self.log.info("%s: spending request from %s -> opened vote number %d%s",
-                      session.name, session.name, vote.number, discarded)
+        vote = self.state.start_vote(session.name, request)
+        self.log.info("%s: spending request from %s -> opened vote number %d",
+                      session.name, session.name, vote.number)
 
     def collect_ballot(self, session: Session, body: dict) -> bool:
         """An accepted "ballot" request: check its form, signature and group elements,
-        and store it as this member's one ballot for the current vote."""
+        and store it as this member's one ballot for that vote."""
         name = session.name
         number = body.get("vote")
         shown = (f"vote={number!r:.20} c1={wire_short(body.get('c1'))} "
@@ -758,7 +754,7 @@ class Server:
         if result == "second":
             return refused("a ballot from this member is already stored")
         self.log.info("ballot from %s: %s -> signature OK, elements OK, ACCEPTED", name, shown)
-        vote = self.state.start_tally(commitments["n"])
+        vote = self.state.start_tally(number, commitments["n"])
         if vote is not None:
             C1, C2 = vote.tally
             self.log.info("vote %d: all n=%d ballots are in -> tally C1=%s C2=%s (products of "
@@ -767,8 +763,10 @@ class Server:
         return True
 
     def send_tally(self, session: Session) -> dict:
-        """The reply to an accepted get-tally request: the current vote's C_1 and C_2."""
-        vote = self.state.vote
+        """The reply to an accepted get-tally request: C_1 and C_2 of the oldest vote
+        that is waiting for tally shares."""
+        stored = self.state.commitments
+        vote = self.state.vote_to_tally(stored["t"] if stored else 0)
         if vote is None or vote.tally is None:
             self.log.warning("%s: get-tally -> nothing sent: %s", session.name,
                              "no vote is open" if vote is None else
@@ -782,7 +780,7 @@ class Server:
 
     def collect_tally_share(self, session: Session, body: dict) -> bool:
         """An accepted "tally-share" request: the same checks as a decryption share
-        (M2), with C_1 of the current vote in place of the vault's c_1. Store it only
+        (M2), with C_1 of the named vote in place of the vault's c_1. Store it only
         if its proof is good; with t shares, combine them and find T."""
         number = body.get("vote")
         shown = f"vote={number!r:.20} " + " ".join(
@@ -808,10 +806,10 @@ class Server:
                 return refused(f"{key} is not a group element")
         if values["z"] >= Q:
             return refused("z is not below q")
-        stored, vote = self.state.commitments, self.state.vote
+        stored, vote = self.state.commitments, self.state.votes.get(number)
         if stored is None:
             return refused("no commitments are stored")
-        if vote is None or vote.number != number or vote.tally is None:
+        if vote is None or vote.tally is None:
             return refused("this vote is not open, or not all n ballots are in")
         i = int(session.name[1:])  # the name is M<number>, checked in the handshake
         if not 1 <= i <= stored["n"]:
@@ -842,8 +840,8 @@ class Server:
     def decide_vote(self, number: int, n: int) -> None:
         """The vote has just reached t accepted shares of C_1: combine them into
         g^T = C_2 / C_1^s, find T by trying 0, 1, ..., n, and log the result."""
-        vote = self.state.vote
-        if vote is None or vote.number != number:
+        vote = self.state.votes.get(number)
+        if vote is None:
             return
         shares = dict(vote.shares)
         S = sorted(shares)

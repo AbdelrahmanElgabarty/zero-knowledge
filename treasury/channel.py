@@ -1,4 +1,4 @@
-"""Milestone 1 secure channel. The baseline TCP layer is in framing.py/network.py."""
+"""Milestone 1 secure channel. The baseline TCP layer is in framing.py."""
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM

@@ -7,8 +7,6 @@ One program, run as M1..M5:
     python -m treasury.member --name M1 --login interactive --share-check
     python -m treasury.member --name M1 --login interactive --open
     python -m treasury.member --name M3 --login interactive --send-share
-
-The messages inside the channel follow docs/WIRE_PROTOCOL.md.
 """
 import argparse
 import json
@@ -639,7 +637,6 @@ class MemberClient:
         _, _, commitments = self.get_commitments()
         h = vault_public_key(commitments)
         c1, c2 = encrypt_vote(v, h, config.p, config.q, config.g)
-        v = None
         c1_hex, c2_hex = format(c1, "x"), format(c2, "x")
         ballot_sig = sign_ballot(
             self.identity.private_key, GROUP, self.identity.name,
