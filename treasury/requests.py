@@ -4,7 +4,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .config import GROUP
-from .encoding import canonical_json
+from .encoding import canonical_json, sha256, short_sig
 
 # On the wire a request is exactly these fields. The member name and GROUP are
 # only in the signed transcript, never in the message: the server takes the
@@ -39,19 +39,28 @@ def verify_request(public_key, name: str, request: dict, last_sequence: int) -> 
     `name` is the member the server logged in on this connection. Bad input of
     any shape returns False; it never raises.
     """
+    return request_problem(public_key, name, request, last_sequence) is None
+
+
+def request_problem(public_key, name: str, request: dict, last_sequence: int) -> str | None:
+    """None if verify_request would accept the request, else which check failed,
+    with the values involved, for the log."""
     if not isinstance(request, dict) or set(request) != REQUEST_FIELDS:
-        return False
+        return "format check failed: the fields are not exactly op, seq, body, sig"
     seq = request["seq"]
-    if isinstance(seq, bool) or not isinstance(seq, int) or seq <= last_sequence:
-        return False
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        return "format check failed: seq is not an integer"
+    if seq <= last_sequence:
+        return (f"seq check failed: seq={seq!s:.30} is not larger than the last "
+                f"accepted seq={last_sequence!s:.30}")
     if not isinstance(request["op"], str) or not isinstance(request["body"], dict):
-        return False
+        return "format check failed: op is not a string or body is not an object"
     if not isinstance(request["sig"], str):
-        return False
-    transcript = request_transcript(GROUP, name, seq, request["op"], request["body"])
+        return "format check failed: sig is not a string"
+    signed = canonical_json(request_transcript(GROUP, name, seq, request["op"], request["body"]))
     try:
-        public_key.verify(bytes.fromhex(request["sig"]), canonical_json(transcript),
-                          ec.ECDSA(hashes.SHA256()))
+        public_key.verify(bytes.fromhex(request["sig"]), signed, ec.ECDSA(hashes.SHA256()))
     except (InvalidSignature, ValueError):
-        return False
-    return True
+        return (f"signature check failed: sig={short_sig(request['sig'])} does not match "
+                f"signed bytes hash={sha256(signed).hex()[:8]}")
+    return None

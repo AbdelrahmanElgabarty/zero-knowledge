@@ -59,7 +59,9 @@ class OpeningTestCase(VaultTestCase):
         return peer.ask(self.signed(peer, "open", {} if body is None else body))
 
     def share(self, peer, body):
-        return peer.ask(self.signed(peer, "decryption-share", body))
+        reply = peer.ask(self.signed(peer, "decryption-share", body))
+        reply.pop("reason", None)   # why it was refused; tested in test_handout_gaps
+        return reply
 
     def lines(self, text):
         return [line for line in self.log.lines if text in line]
@@ -209,7 +211,7 @@ class RefusedShareTests(OpeningTestCase):
         count = len(self.server.state.ledger)
         self.assertEqual(self.share(peer, body), NOT_OK, reason)
         self.assertEqual(self.server.state.current_opening(), before)
-        self.assertEqual(len(self.server.state.ledger), count + 1)   # accepted, then refused
+        self.assertEqual(len(self.server.state.ledger), count)   # a refused share is not added
         line = self.share_lines()[-1]
         self.assertIn("-> REFUSED: ", line)
         self.assertIn(reason, line)
@@ -302,7 +304,7 @@ class RejectedByTheRequestPathTests(OpeningTestCase):
         peer = self.logged_in_member()
         self.assertEqual(self.open(peer), OK)
         for request in self.requests(peer, key=certificates.generate_private_key()):
-            self.assert_rejected(peer, request, "REJECTED (signature or seq check failed)")
+            self.assert_rejected(peer, request, "REJECTED (signature check failed")
         self.assertEqual(self.share(peer, self.answer_body(1)), OK)
 
     def test_replayed_seq(self):
@@ -313,7 +315,7 @@ class RejectedByTheRequestPathTests(OpeningTestCase):
         answer = self.signed(peer, "decryption-share", self.answer_body(1))
         self.assertEqual(peer.ask(answer), OK)
         for request in (opening, answer):
-            self.assert_rejected(peer, request, "REJECTED (signature or seq check failed)")
+            self.assert_rejected(peer, request, "REJECTED (seq check failed")
         self.assertEqual(self.stored(), [1])   # the replayed open discarded nothing
         self.assertEqual(self.open(peer), OK)
         self.assertIn(short_sig(self.server.state.ledger[-1]["sig"]), self.log_text())

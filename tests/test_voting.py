@@ -34,7 +34,8 @@ class BallotTest(unittest.TestCase):
         return {"vote": number, "c1": c1, "c2": c2, "ballot_sig": signature.hex()}
 
     def accept(self, body):
-        return self.server.collect_ballot(self.session, body)
+        request = {"op": "ballot", "seq": 1, "body": body, "sig": ""}
+        return self.server.collect_ballot(self.session, request) is None   # None: accepted
 
     def test_good_ballot_is_stored(self):
         self.assertTrue(self.accept(self.body()))

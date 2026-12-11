@@ -118,14 +118,14 @@ class RejectedComplaintTests(ComplaintTestCase):
         self.upload_shared_secret()
         peer = self.logged_in_member()
         forged = self.complaint(peer, key=certificates.generate_private_key())
-        self.assert_rejected(peer, forged, "REJECTED (signature or seq check failed)")
+        self.assert_rejected(peer, forged, "REJECTED (signature check failed")
 
     def test_replayed_seq(self):
         self.upload_shared_secret()
         peer = self.logged_in_member()
         request = self.complaint(peer)
         self.assertEqual(peer.ask(request), OK)
-        self.assert_rejected(peer, request, "REJECTED (signature or seq check failed)")
+        self.assert_rejected(peer, request, "REJECTED (seq check failed")
 
     def test_not_logged_in(self):
         self.upload_shared_secret()
