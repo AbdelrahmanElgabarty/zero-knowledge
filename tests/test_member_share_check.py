@@ -73,7 +73,7 @@ class GoodShareTests(ShareCheckTestCase):
         c = self.client("M3")
         c.check_share(member.Share(3, shares[2]))
         g_s = short(pow(G, shares[2], P))  # equals h_3 for an honest founder
-        self.assertIn(f"share check M3: g^s_3={g_s} h_3={g_s} (t=3 n=5): OK", self.member_text())
+        self.assertIn(f"share check M3: g^s_3={g_s} h_3={g_s} (t=3 n=5) g^(s_3) = h_3: OK", self.member_text())
         self.assertRegex(self.member_text(), r"commitments M3: received t=3 n=5 C=\[(\w{8} ?){3}\], "
                                              r"founder signature OK sig=")
 
@@ -103,7 +103,7 @@ class BadShareTests(ShareCheckTestCase):
         self.assertIn("received a complaint from member M4", self.log_text())
         self.assertTrue(c.store.refuses_openings)
         self.assertIn("share check M4: g^s_4=", self.member_text())
-        self.assertIn("): FAILED", self.member_text())
+        self.assertIn(") g^(s_4) = h_4: FAILED", self.member_text())
         self.assertIn("M4 refuses to take part in any opening", self.member_text())
 
     def test_refusal_is_remembered_in_the_member_state(self):

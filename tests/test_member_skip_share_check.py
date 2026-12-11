@@ -50,7 +50,7 @@ class WeakSkipTests(SkipCheckTestCase):
                       "comparing g^s_4 with h_4=", text)
         self.assertIn("(t=3 n=5)", text)
         self.assertNotIn("FAILED", text)
-        self.assertNotIn("(t=3 n=5): OK", text)
+        self.assertNotIn("g^(s_4) = h_4: OK", text)
 
     def test_verify_share_is_not_called(self):
         self.setup_treasury()
@@ -81,7 +81,7 @@ class WeakSkipTests(SkipCheckTestCase):
         self.assertEqual(self.sent_shares(), [])   # a rejected share is not in the ledger
         d = format(pow(self.c1, self.bad_share(4).value, P), "x")[:8]
         self.assertEqual(self.lines("proof FAILED"),
-                         [f"decryption share from M4: d={d} proof FAILED, rejected"])
+                         [f"decryption share from M4: d={d} proof FAILED, rejected; g^z = T1*h_i^e and c1^z = T2*d^e: FAILED"])
         self.assertEqual(self.stored(), [])
 
 
@@ -92,14 +92,14 @@ class SecureCheckTests(SkipCheckTestCase):
         self.assertFalse(c.check_share(self.bad_share(4)))
         self.assertTrue(c.store.refuses_openings)
         self.assertEqual(len(self.complaints()), 1)
-        self.assertIn("(t=3 n=5): FAILED", self.text("M4"))
+        self.assertIn("(t=3 n=5) g^(s_4) = h_4: FAILED", self.text("M4"))
         self.assertNotIn("SKIPPED", self.text("M4"))
 
     def test_without_the_option_a_good_share_passes_the_check(self):
         self.setup_treasury()
         c = self.client("M4")
         self.assertTrue(c.check_share(self.member_share(4)))
-        self.assertIn("(t=3 n=5): OK", self.text("M4"))
+        self.assertIn("(t=3 n=5) g^(s_4) = h_4: OK", self.text("M4"))
 
 
 class OptionTests(unittest.TestCase):

@@ -23,7 +23,7 @@ class AnyTAndNTests(SendShareTestCase):
         self.assertEqual(self.stored(), [i])
         opening = self.server.state.current_opening()
         self.assertEqual(opening.shares[i].d, pow(self.c1, self.shares[i - 1], P))
-        self.assertIn(f"(t={t} n={n}): OK", self.text(f"M{i}"))
+        self.assertIn(f"(t={t} n={n}) g^(s_{i}) = h_{i}: OK", self.text(f"M{i}"))
 
     def test_member_4_of_5(self):  # the ticket's first case
         self.check_and_send(t=3, n=5, i=4)

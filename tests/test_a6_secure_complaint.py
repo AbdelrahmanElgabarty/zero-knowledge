@@ -47,7 +47,7 @@ class A6SecureTests(SendShareTestCase):
         self.assertFalse(c.check_share(self.own_share(4)))
         g_s, h = format(pow(G, s_4, P), "x")[:8], format(h_4, "x")[:8]
         text = self.text("M4")
-        self.assertIn(f"share check M4: g^s_4={g_s} h_4={h} (t=3 n=5): FAILED", text)
+        self.assertIn(f"share check M4: g^s_4={g_s} h_4={h} (t=3 n=5) g^(s_4) = h_4: FAILED", text)
         self.assertIn("share check M4 FAILED: complaint sent and accepted; M4 refuses to "
                       "take part in any opening", text)
         [entry] = self.complaints()
@@ -60,7 +60,7 @@ class A6SecureTests(SendShareTestCase):
     def test_the_other_members_shares_are_good(self):
         for i in (1, 2, 3, 5):
             self.assertTrue(self.client(f"M{i}").check_share(self.own_share(i)))
-            self.assertIn("(t=3 n=5): OK", self.text(f"M{i}"))
+            self.assertIn(f"(t=3 n=5) g^(s_{i}) = h_{i}: OK", self.text(f"M{i}"))
         self.assertEqual(self.complaints(), [])
 
     def test_m4_refuses_and_the_others_still_open_the_vault(self):

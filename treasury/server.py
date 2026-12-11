@@ -594,7 +594,7 @@ class Server:
         X_M = self.state.registered[session.name]
         ok = verify_interactive_login(R, z, e, X_M, P, Q, G)
         session.logged_in = session.logged_in or ok
-        self.log.info("%s: login (interactive): R=%s e=%s z=%s -> %s", session.name,
+        self.log.info("%s: login (interactive): R=%s e=%s z=%s g^z = R*X^e: %s", session.name,
                       short(R), short(e), short(z), "OK" if ok else "FAILED")
         return {"op": "login-result", "ok": ok}
 
@@ -620,7 +620,7 @@ class Server:
         ok = verify_noninteractive_login(session.name, R, z, N, X_M, P, Q, G)
         session.logged_in = session.logged_in or ok
         e = H("login", session.name, X_M, R, N, q=Q)
-        self.log.info("%s: login (non-interactive): N=%s R=%s e=%s z=%s -> %s", session.name,
+        self.log.info("%s: login (non-interactive): N=%s R=%s e=%s z=%s g^z = R*X^e: %s", session.name,
                       short(N), short(R), short(e), short(z), "OK" if ok else "FAILED")
         return {"op": "login-result", "ok": ok}
 
@@ -882,7 +882,8 @@ class Server:
         proof = {key: body[key] for key in SHARE_KEYS}
         proof_ok, _ = verify_dec_share(i, C1, h_i, proof)
         if not proof_ok:
-            self.log.warning("tally share from %s: vote=%d C1=%s d=%s proof FAILED, rejected",
+            self.log.warning("tally share from %s: vote=%d C1=%s d=%s proof FAILED, rejected; "
+                             "g^z = T1*h_i^e and C1^z = T2*d^e: FAILED",
                              session.name, number, short(C1), wire_short(body["d"]))
             return "proof failed"
         count = self.state.add_tally_share(number, DecryptionShare(i, **values))
@@ -893,7 +894,8 @@ class Server:
         self.accept_into_ledger(session, request)
         t = stored["t"]
         self.log.info("%s: tally share from %s: %s -> proof OK, stored, shares collected: %d, "
-                      "t=%d", session.name, session.name, shown, count, t)
+                      "t=%d; g^z = T1*h_i^e and C1^z = T2*d^e: OK",
+                      session.name, session.name, shown, count, t)
         if count < t:
             self.log.info("vote %d: %d of t=%d tally shares, fewer than t: no result yet",
                           number, count, t)
@@ -980,7 +982,8 @@ class Server:
         else:
             proof_ok, _ = verify_dec_share(i, int(vault["c1"], 16), h_i, body)
         if not proof_ok:
-            self.log.warning("decryption share from %s: d=%s proof FAILED, rejected",
+            self.log.warning("decryption share from %s: d=%s proof FAILED, rejected; "
+                             "g^z = T1*h_i^e and c1^z = T2*d^e: FAILED",
                              session.name, wire_short(body["d"]))
             return "proof failed"
         count = self.state.add_share(DecryptionShare(i, **values))
@@ -988,9 +991,10 @@ class Server:
             return refused("this member already has a share in this opening, the first is kept")
         self.accept_into_ledger(session, request)
         self.log.info("%s: decryption share from %s: %s -> %s, stored, "
-                      "shares collected: %d, t=%d", session.name, session.name, shown,
+                      "shares collected: %d, t=%d%s", session.name, session.name, shown,
                       "NO proof checked (weak)" if self.weak == NO_PROOF else "proof OK", count,
-                      self.state.commitments["t"])
+                      self.state.commitments["t"],
+                      "" if self.weak == NO_PROOF else "; g^z = T1*h_i^e and c1^z = T2*d^e: OK")
         t = self.state.commitments["t"]
         if count < t:
             self.log.info("opening: %d of t=%d shares, fewer than t: the vault stays closed",
