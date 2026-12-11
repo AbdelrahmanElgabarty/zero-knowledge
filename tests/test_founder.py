@@ -610,6 +610,40 @@ class FounderA6WeakModeTests(InTempRuntime):
                 (program_dir(f"M{i}") / founder.SHARE_FILE).read_text())["share"], 16)
             ok = verify_share(share_int, i, commitments, P, Q, G)
             self.assertEqual(ok, i != 4)
-            
+
+    def test_cli_cheat_m4_corrupts_m4_without_weak(self):
+        """Step 4 of A6: the founder cheats again while nothing runs with --weak."""
+        import threading
+        from treasury.config import G, P, Q
+        from treasury.sharing import verify_share
+
+        certs.create_own_key_pair(program_dir("server"))
+        for i in range(1, 6):
+            certs.create_own_key_pair(program_dir(f"M{i}"))
+        founder_key = founder.founder_key_pair(Log())
+        self.assertTrue(founder.issue_certificates(founder_key, 5, "2099-12-31", Log()))
+
+        srv_identity = server.load_identity(
+            program_dir("server"), program_dir("server") / "founder.pub")
+        srv = server.Server(srv_identity, Log(), "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.close)
+
+        env = dict(os.environ, PYTHONPATH=str(REPO))
+        result = subprocess.run(
+            [sys.executable, "-m", "treasury.founder", "--vault", "--t", "3", "--n", "5",
+             "--port", str(srv.port), "--cheat", "M4"],
+            env=env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CHEATING (--cheat M4)", result.stderr)
+        self.assertNotIn("WEAK MODE", result.stderr)
+
+        commitments = [int(c, 16) for c in srv.state.commitments["C"]]
+        for i in range(1, 6):
+            share_int = int(json.loads(
+                (program_dir(f"M{i}") / founder.SHARE_FILE).read_text())["share"], 16)
+            self.assertEqual(verify_share(share_int, i, commitments, P, Q, G), i != 4)
+
 if __name__ == "__main__":
     unittest.main()

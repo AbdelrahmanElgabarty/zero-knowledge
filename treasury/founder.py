@@ -4,7 +4,7 @@ Phase 1 (certificates):
     python -m treasury.founder [--n N]
 
 Phase 2 (Milestone 2 vault setup, after the server is running):
-    python -m treasury.founder --vault --t T --n N [--vault-file PATH] [--weak no-share-check]
+    python -m treasury.founder --vault --t T --n N [--vault-file PATH] [--cheat M4]
 """
 import argparse
 import gc
@@ -134,16 +134,16 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
 
 
 def distribute_shares(t: int, n: int, log, weak: str | None = None,
-                      accept=None) -> list[int]:
+                      accept=None, cheat: bool = False) -> list[int]:
     """Pick random s in Z_q, split into n shares (threshold t), and write each
     member's private share file runtime/Mi/share.json.
 
     accept(coefficients), if given, runs before any file is written; if it raises,
     the share files on disk are left as they were.
 
-    In weak mode --weak no-share-check (bonus attack A6), M4 receives a bad
-    share (s_4 + 1 mod q) while the real polynomial coefficients are returned
-    for the commitments.
+    With cheat (--cheat M4, bonus attack A6; --weak no-share-check does the
+    same), M4 receives a bad share (s_4 + 1 mod q) while the real polynomial
+    coefficients are returned for the commitments.
     """
     if not (1 <= t <= n):
         raise ValueError(f"require 1 <= t <= n, got t={t}, n={n}")
@@ -158,8 +158,12 @@ def distribute_shares(t: int, n: int, log, weak: str | None = None,
     if weak == NO_SHARE_CHECK:
         log.warning("WEAK MODE: no-share-check — giving M4 a bad share "
                     "(s_4 + 1 mod q) while keeping real commitments")
+    elif cheat:
+        log.warning("CHEATING (--cheat M4): giving M4 a bad share "
+                    "(s_4 + 1 mod q) while keeping real commitments")
+    bad_m4 = cheat or weak == NO_SHARE_CHECK
     for index, share in enumerate(shares, start=1):
-        written_share = (share + 1) % Q if (weak == NO_SHARE_CHECK and index == 4) else share
+        written_share = (share + 1) % Q if (bad_m4 and index == 4) else share
         name = f"M{index}"
         folder = program_dir(name)
         folder.mkdir(parents=True, exist_ok=True)
@@ -282,7 +286,8 @@ def _erase_int_list(values: list[int] | None) -> None:
 
 
 def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
-                    plaintext: bytes, log, weak: str | None = None) -> None:
+                    plaintext: bytes, log, weak: str | None = None,
+                    cheat: bool = False) -> None:
     """Full Phase 2 setup: commitments -> shares (written only once the server has
     accepted the commitments) -> vault -> erase s, a_i, u, r."""
     coefficients: list[int] | None = None
@@ -294,7 +299,7 @@ def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
             def upload(values: list[int]) -> None:
                 commitments.extend(upload_commitments(sock, founder_key, t, n, values, log))
 
-            coefficients = distribute_shares(t, n, log, weak=weak, accept=upload)
+            coefficients = distribute_shares(t, n, log, weak=weak, accept=upload, cheat=cheat)
             create_and_upload_vault(sock, founder_key, vault_public_key(commitments), plaintext, log)
     finally:
         # s and a_1..a_(t-1) are overwritten and cleared here; u, m, and r are
@@ -326,6 +331,8 @@ def main():
                         help="optional file to encrypt into the vault")
     parser.add_argument("--weak", choices=[NO_SHARE_CHECK], default=None,
                         help="weak demo mode: no-share-check gives M4 a bad share (A6)")
+    parser.add_argument("--cheat", choices=["M4"],
+                        help="attack A6: the dishonest founder gives M4 a bad share")
     args = parser.parse_args()
     validate_group()
     log = get_logger("founder")
@@ -337,7 +344,7 @@ def main():
     if args.vault:
         plaintext = args.vault_file.read_bytes() if args.vault_file else DEFAULT_VAULT_CONTENT
         run_vault_setup(founder_key, args.t, args.n, args.host, args.port,
-                        plaintext, log, weak=args.weak)
+                        plaintext, log, weak=args.weak, cheat=args.cheat is not None)
         return
 
     if not issue_certificates(founder_key, args.n, args.expires, log):
