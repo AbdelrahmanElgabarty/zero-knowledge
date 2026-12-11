@@ -14,6 +14,7 @@ One thread per connection. The first frame decides what the connection is:
 """
 import argparse
 import json
+import os
 import re
 import secrets
 import socket
@@ -39,7 +40,7 @@ from .decryption import combine, verify_dec_share
 from .framing import ProtocolError, recv_bytes, recv_json, send_bytes, send_json
 from .logging_utils import get_logger
 from .login import verify_interactive_login, verify_noninteractive_login
-from .requests import verify_request
+from .requests import request_problem
 from .sharing import verification_key
 from .vault import open_vault
 from .voting import verify_ballot
@@ -47,6 +48,7 @@ from .voting import verify_ballot
 # The weaknesses that change what the server does (config.WEAKNESS_NAMES has the rest).
 # "no-encryption" is not in config.WEAKNESS_NAMES (member.py has the same extra flag).
 NO_ENCRYPTION = "no-encryption"
+REGISTRATIONS_FILE = "registered.json"   # in the server's folder: name -> X_M
 NO_PROOF = "no-proof"   # attack A5: a decryption share is d alone and is not checked
 SERVER_WEAKNESSES = {"unsigned-handshake", NO_ENCRYPTION, NO_PROOF}
 
@@ -171,11 +173,32 @@ class Vote:
     shares: dict = field(default_factory=dict)    # i -> DecryptionShare of C_1
 
 
-class ServerState:
-    """What the server remembers between connections (in memory only)."""
+def load_registrations(path: Path) -> dict:
+    """name -> X_M from the file register() writes; {} if there is none yet.
+    A file that cannot be read raises ValueError: starting without it would let
+    anyone register a new X_M for a name that already has one."""
+    if not path.exists():
+        return {}
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(stored, dict):
+        raise ValueError(f"{path} does not hold the registered login keys")
+    registered = {}
+    for name, value in stored.items():
+        X_M = parse_hex(value, ELEMENT_HEX_DIGITS)
+        if X_M is None or not is_valid_element(X_M):
+            raise ValueError(f"{path}: the X_M stored for {name!r:.30} is not a group element")
+        registered[name] = X_M
+    return registered
 
-    def __init__(self):
-        self.registered = {}      # name -> X_M, the first one received
+
+class ServerState:
+    """What the server remembers between connections. It is in memory only, except
+    the registered login keys, which are also kept in registrations if given."""
+
+    def __init__(self, registrations: Path | None = None):
+        self.registrations = registrations
+        # name -> X_M, the first one received
+        self.registered = {} if registrations is None else load_registrations(registrations)
         self.last_seq = {}        # name -> last accepted request number
         self.ledger = []          # accepted requests, in order
         self.commitments = None   # {"t", "n", "C", "sig"} as the founder uploaded them
@@ -194,7 +217,15 @@ class ServerState:
         with self.lock:
             if name in self.registered:
                 return False
-            self.registered[name] = X_M
+            registered = {**self.registered, name: X_M}
+            if self.registrations is not None:
+                # Written before it is accepted, and replaced in one step.
+                temporary = self.registrations.with_name(self.registrations.name + ".tmp")
+                temporary.write_text(json.dumps({member: format(value, "x")
+                                                 for member, value in registered.items()}),
+                                     encoding="utf-8")
+                os.replace(temporary, self.registrations)
+            self.registered = registered
             return True
 
     def store_commitments(self, upload: dict) -> str:
@@ -295,14 +326,18 @@ class ServerState:
             vote.shares[share.i] = share
             return len(vote.shares)
 
-    def accept_request(self, name: str, public_key, request: dict) -> bool:
-        """Verify and record one request; check and update of seq are one step."""
+    def check_request(self, name: str, public_key, request: dict) -> str | None:
+        """Verify one request and use up its seq; check and update of seq are one
+        step. Returns None if it is good, else which check failed."""
         with self.lock:
-            if not verify_request(public_key, name, request, self.last_seq.get(name, 0)):
-                return False
-            self.last_seq[name] = request["seq"]
+            problem = request_problem(public_key, name, request, self.last_seq.get(name, 0))
+            if problem is None:
+                self.last_seq[name] = request["seq"]
+            return problem
+
+    def add_to_ledger(self, name: str, request: dict) -> None:
+        with self.lock:
             self.ledger.append({"group": GROUP, "name": name, **request})
-            return True
 
 
 @dataclass
@@ -335,12 +370,16 @@ def load_identity(directory: Path, founder_pub: Path) -> ServerIdentity:
 
 class Server:
     def __init__(self, identity: ServerIdentity, log, host: str = HOST, port: int = SERVER_PORT,
-                 weak: str | None = None):
+                 weak: str | None = None, registrations: Path | None = None):
         self.identity = identity
         self.log = log
         self.weak = weak
-        self.state = ServerState()
+        self.state = ServerState(registrations)
+        for name, X_M in self.state.registered.items():
+            log.info("%s: loaded registered X_M=%s from %s", name, short(X_M), registrations)
         self.listener = socket.create_server((host, port))
+        # On Windows Ctrl+C is only seen between calls, so accept() must return regularly.
+        self.listener.settimeout(1.0)
         self.port = self.listener.getsockname()[1]
         self.closed = False
 
@@ -351,6 +390,8 @@ class Server:
         while True:
             try:
                 conn, address = self.listener.accept()
+            except TimeoutError:
+                continue
             except OSError as exc:
                 if self.closed:
                     return
@@ -445,6 +486,9 @@ class Server:
                           name, short(Y_hex), short_sig(server_sig) or "(none)")
 
             reply = recv_json(conn)
+            if reply is None:
+                raise HandshakeError(f"{name}: the member closed the connection before "
+                                     "sending its signature")
             if not isinstance(reply, dict):
                 raise HandshakeError(f"{name}: the member's reply is not an object")
             member_key = serialization.load_pem_public_key(certificate["public_key"].encode())
@@ -515,7 +559,8 @@ class Server:
             return {"op": "register-result", "ok": False}
         ok = self.state.register(session.name, X_M)
         self.log.info("%s: register X_M=%s %s", session.name, short(X_M),
-                      "accepted" if ok else "REFUSED (a login key is already stored)")
+                      "accepted" if ok else "REFUSED (a login key is already stored): kept X_M="
+                      + short(self.state.registered[session.name]))
         return {"op": "register-result", "ok": ok}
 
     def login_failed(self, session: Session, why: str) -> dict:
@@ -672,8 +717,9 @@ class Server:
     def on_request(self, session: Session, message: dict) -> dict:
         """The message is the request itself: {"op", "seq", "body", "sig"}.
         get-commitments and get-vault are such requests; their replies carry the
-        stored commitments or vault. For open and decryption-share, ok is also
-        false when the accepted request's operation is refused."""
+        stored commitments or vault. For open, ok is also false when the accepted
+        request's operation is refused. A decryption-share or tally-share is added
+        to the ledger only after its share and proof have been checked."""
         request = message
         sig = short_sig(request.get("sig"))
         refused = {"op": FETCH_REPLIES.get(request.get("op"), "request-result"), "ok": False}
@@ -681,24 +727,21 @@ class Server:
             self.log.warning("%s: request op=%s REJECTED: not logged in, sig=%s",
                              session.name, op_of(message), sig)
             return refused
-        ok = self.state.accept_request(session.name, session.public_key, request)
-        seq = request.get("seq")
-        body = request.get("body")
-        self.log.info("%s: request seq=%.30s op=%s body=%.80r sig=%s -> %s", session.name,
-                      repr(seq), op_of(request), body, sig,
-                      "signature OK, ACCEPTED, added to ledger" if ok
-                      else "REJECTED (signature or seq check failed)")
-        if not ok:
+        problem = self.state.check_request(session.name, session.public_key, request)
+        if problem is not None:
+            self.log_request(session, request, f"REJECTED ({problem})")
             return refused
+        if request["op"] == "decryption-share":
+            return self.share_reply(self.collect_share(session, request))
+        if request["op"] == "tally-share":
+            return self.share_reply(self.collect_tally_share(session, request))
+        self.accept_into_ledger(session, request)
         if request["op"] == "get-commitments":
             return self.send_commitments(session)
         if request["op"] == "get-vault":
             return self.send_vault(session)
         if request["op"] == "get-tally":
             return self.send_tally(session)
-        if request["op"] == "tally-share":
-            return {"op": "request-result",
-                    "ok": self.collect_tally_share(session, request["body"])}
         if request["op"] == "complaint":
             self.log_complaint(session, sig)
         if request["op"] == "spend":
@@ -708,10 +751,26 @@ class Server:
                     "ok": self.collect_ballot(session, request["body"])}
         if request["op"] == "open":
             return {"op": "request-result", "ok": self.open_vault(session, request)}
-        if request["op"] == "decryption-share":
-            return {"op": "request-result",
-                    "ok": self.collect_share(session, request["body"])}
         return {"op": "request-result", "ok": True}
+
+    def log_request(self, session: Session, request: dict, decision: str) -> None:
+        self.log.info("%s: request seq=%.30s op=%s body=%.80r sig=%s -> %s", session.name,
+                      repr(request.get("seq")), op_of(request), request.get("body"),
+                      short_sig(request.get("sig")), decision)
+
+    def accept_into_ledger(self, session: Session, request: dict) -> None:
+        self.state.add_to_ledger(session.name, request)
+        self.log_request(session, request, "signature OK, ACCEPTED, added to ledger")
+
+    def share_reply(self, problem: str | None) -> dict:
+        """The reply to a share: a refusal says why (not under --weak no-proof,
+        whose messages stay as they were)."""
+        if problem is None:
+            return {"op": "request-result", "ok": True}
+        reply = {"op": "request-result", "ok": False}
+        if self.weak != NO_PROOF:
+            reply["reason"] = problem
+        return reply
 
     def open_vote(self, session: Session, request: dict) -> None:
         """An accepted spending request: open a new vote on it."""
@@ -778,19 +837,21 @@ class Server:
         return {"op": "tally", "vote": vote.number, "C1": format(C1, "x"),
                 "C2": format(C2, "x")}
 
-    def collect_tally_share(self, session: Session, body: dict) -> bool:
-        """An accepted "tally-share" request: the same checks as a decryption share
-        (M2), with C_1 of the named vote in place of the vault's c_1. Store it only
-        if its proof is good; with t shares, combine them and find T."""
+    def collect_tally_share(self, session: Session, request: dict) -> str | None:
+        """A correctly signed "tally-share" request: the same checks as a decryption
+        share (M2), with C_1 of the named vote in place of the vault's c_1. Store it
+        only if its proof is good; with t shares, combine them and find T. Returns
+        None if the share was accepted, else why not."""
+        body = request["body"]
         number = body.get("vote")
         shown = f"vote={number!r:.20} " + " ".join(
             f"{key}={wire_short(body[key]) if key in body else '(missing)'}"
             for key in SHARE_KEYS)
 
-        def refused(why: str) -> bool:
+        def refused(why: str) -> str:
             self.log.warning("%s: tally share from %s: %s -> REFUSED: %s",
                              session.name, session.name, shown, why)
-            return False
+            return why
 
         if set(body) != TALLY_SHARE_KEYS or type(number) is not int:
             return refused("the body must have exactly the keys vote, d, T1, T2, z")
@@ -821,12 +882,13 @@ class Server:
         if not proof_ok:
             self.log.warning("tally share from %s: vote=%d C1=%s d=%s proof FAILED, rejected",
                              session.name, number, short(C1), wire_short(body["d"]))
-            return False
+            return "proof failed"
         count = self.state.add_tally_share(number, DecryptionShare(i, **values))
         if count == "closed":
             return refused("this vote is not open, or not all n ballots are in")
         if count is None:
             return refused("this member already sent a share for this vote, the first is kept")
+        self.accept_into_ledger(session, request)
         t = stored["t"]
         self.log.info("%s: tally share from %s: %s -> proof OK, stored, shares collected: %d, "
                       "t=%d", session.name, session.name, shown, count, t)
@@ -835,7 +897,7 @@ class Server:
                           number, count, t)
         elif count == t:
             self.decide_vote(number, stored["n"])
-        return True
+        return None
 
     def decide_vote(self, number: int, n: int) -> None:
         """The vote has just reached t accepted shares of C_1: combine them into
@@ -872,16 +934,18 @@ class Server:
                       "shares%s", session.name, session.name, c1, discarded)
         return True
 
-    def collect_share(self, session: Session, body: dict) -> bool:
-        """An accepted "decryption-share" request: check its form and its proof, and store it
-        in the current opening only if both are good."""
+    def collect_share(self, session: Session, request: dict) -> str | None:
+        """A correctly signed "decryption-share" request: check its form and its proof,
+        and store it in the current opening (and the ledger) only if both are good.
+        Returns None if the share was accepted, else why not."""
+        body = request["body"]
         shown = " ".join(f"{key}={wire_short(body[key]) if key in body else '(missing)'}"
                          for key in SHARE_KEYS)
 
-        def refused(why: str) -> bool:
+        def refused(why: str) -> str:
             self.log.warning("%s: decryption share from %s: %s -> REFUSED: %s",
                              session.name, session.name, shown, why)
-            return False
+            return why
 
         if self.state.current_opening() is None:
             return refused("no opening is active")
@@ -916,10 +980,11 @@ class Server:
         if not proof_ok:
             self.log.warning("decryption share from %s: d=%s proof FAILED, rejected",
                              session.name, wire_short(body["d"]))
-            return False
+            return "proof failed"
         count = self.state.add_share(DecryptionShare(i, **values))
         if count is None:
             return refused("this member already has a share in this opening, the first is kept")
+        self.accept_into_ledger(session, request)
         self.log.info("%s: decryption share from %s: %s -> %s, stored, "
                       "shares collected: %d, t=%d", session.name, session.name, shown,
                       "NO proof checked (weak)" if self.weak == NO_PROOF else "proof OK", count,
@@ -930,7 +995,7 @@ class Server:
                           count, t)
         elif count == t:
             self.combine_and_open()
-        return True
+        return None
 
     def combine_and_open(self) -> None:
         """The current opening has just reached t accepted shares: S is those t members.
@@ -942,11 +1007,11 @@ class Server:
         try:
             plaintext = open_vault(m, bytes.fromhex(self.state.vault["file"]))
         except InvalidTag:
-            self.log.warning("opening with S=%s: m=%s, the vault did NOT open (some d_i is "
-                             "not c_1^(s_i); the shares in S were accepted)", S, short(m))
+            self.log.warning("opening with S=%s: the vault did NOT open (some d_i is "
+                             "not c_1^(s_i); the shares in S were accepted)", S)
             return
-        self.log.info("opening with S=%s: lambda_i, D and m=%s computed, file key derived, "
-                      "vault opened: %d bytes, sha256=%s", S, short(m), len(plaintext),
+        self.log.info("opening with S=%s: lambda_i, D and m computed, file key derived, "
+                      "vault opened: %d bytes, sha256=%s", S, len(plaintext),
                       short(sha256(plaintext)))
 
     def log_complaint(self, session: Session, sig: str) -> None:
@@ -1019,7 +1084,8 @@ def main() -> None:
         log.warning("weakness %s has no effect in the server (Milestone 1)", args.weak)
     identity = load_identity(args.key_dir, args.founder_pub or args.key_dir / "founder.pub")
     server = Server(identity, log, args.host, args.port,
-                    args.weak if args.weak in SERVER_WEAKNESSES else None)
+                    args.weak if args.weak in SERVER_WEAKNESSES else None,
+                    registrations=args.key_dir / REGISTRATIONS_FILE)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

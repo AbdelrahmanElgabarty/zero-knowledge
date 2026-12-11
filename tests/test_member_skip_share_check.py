@@ -78,7 +78,7 @@ class WeakSkipTests(SkipCheckTestCase):
         self.assertFalse(c.send_decryption_share(self.bad_share(4)))   # sent, then rejected
         self.assertFalse(c.store.refuses_openings)
         self.assertEqual(self.complaints(), [])
-        self.assertEqual(len(self.sent_shares()), 1)
+        self.assertEqual(self.sent_shares(), [])   # a rejected share is not in the ledger
         d = format(pow(self.c1, self.bad_share(4).value, P), "x")[:8]
         self.assertEqual(self.lines("proof FAILED"),
                          [f"decryption share from M4: d={d} proof FAILED, rejected"])

@@ -81,6 +81,15 @@ def describe(value) -> str:
         return "a deeply nested value"
 
 
+def rejection_reason(reply: dict) -> str:
+    """Why the server refused a share, as it says in its reply; only text that
+    fits on one log line is shown."""
+    reason = reply.get("reason")
+    if isinstance(reason, str) and reason and reason.isprintable():
+        return reason[:200]
+    return "the server gave no reason"
+
+
 def receive_json(sock: socket.socket):
     """recv_json, with replies that json cannot load (too deeply nested, or a
     number with thousands of digits) reported as the server's fault."""
@@ -277,7 +286,11 @@ def do_handshake(sock: socket.socket, identity: Identity, log, weak: str | None 
     try:
         X_hex = public_key_to_hex(x.public_key())
         send_json(sock, {"cert": identity.certificate, "X": X_hex})
-        log.info("handshake: sent certificate (group %s) and X=%s", GROUP, short(X_hex))
+        sent = identity.certificate
+        sent_group = sent.get("group") if isinstance(sent, dict) else None
+        if not (isinstance(sent_group, str) and sent_group.isprintable()):
+            sent_group = describe(sent_group)
+        log.info("handshake: sent certificate (group %s) and X=%s", sent_group, short(X_hex))
 
         try:
             reply = receive_json(sock)
@@ -584,12 +597,13 @@ class MemberClient:
             raise MemberError(str(exc)) from exc
         if self.cheat:  # the proof was made for the true d_i, so it no longer fits
             body["d"] = format(self._cheat(int(body["d"], 16)), "x")
-        ok = self._signed_request("decryption-share", body, "request-result").get("ok") is True
+        reply = self._signed_request("decryption-share", body, "request-result")
+        ok = reply.get("ok") is True
         self.log.info("decryption share %s: c1=%s h_%d=%s d=%s T1=%s T2=%s z=%s -> %s", name,
                       short(c1), i, short(self.h_i), short(body["d"]), short(body["T1"]),
                       short(body["T2"]), short(body["z"]),
                       "ACCEPTED, proof OK and stored" if ok else
-                      "REJECTED (no opening active, already sent, or proof failed)")
+                      f"REJECTED ({rejection_reason(reply)})")
         return ok
 
     def _send_share_without_proof(self, share: Share, c1: int) -> bool:
@@ -693,12 +707,13 @@ class MemberClient:
             self.close()
             raise MemberError(str(exc)) from exc
         body = {"vote": number, **proof}
-        ok = self._signed_request("tally-share", body, "request-result").get("ok") is True
+        reply = self._signed_request("tally-share", body, "request-result")
+        ok = reply.get("ok") is True
         self.log.info("tally share %s: vote=%d C1=%s h_%d=%s d=%s T1=%s T2=%s z=%s -> %s",
                       name, number, short(C1), i, short(self.h_i), short(proof["d"]),
                       short(proof["T1"]), short(proof["T2"]), short(proof["z"]),
                       "ACCEPTED, proof OK and stored" if ok else
-                      "REJECTED (vote not open, already sent, or proof failed)")
+                      f"REJECTED ({rejection_reason(reply)})")
         return ok
 
     def _parse_or_close(self, message: dict, key: str) -> int:
@@ -715,7 +730,8 @@ class MemberClient:
         self.log.info("login %s (%s): %s: %s", self.identity.name, mode, values,
                       "OK" if ok else "FAILED")
         if not ok:
-            self.log.error("if the server was restarted it forgot our X_M: run again with --register")
+            self.log.error("if the server has no X_M for us (its folder was deleted), "
+                           "run again with --register")
         return ok
 
 
@@ -744,7 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--login", choices=["interactive", "noninteractive", "both", "none"],
                         default="both")
     parser.add_argument("--register", action="store_true",
-                        help="send X_M again (the server's registrations do not survive a restart)")
+                        help="send X_M again (the server keeps the first X_M it got for this name)")
     parser.add_argument("--spend", type=positive_int, metavar="AMOUNT", help="send a spend request")
     parser.add_argument("--reason", default="", help="reason for --spend")
     parser.add_argument("--vote", type=non_negative_int, metavar="NUMBER",

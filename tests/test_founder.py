@@ -458,8 +458,8 @@ class FounderEraseSecretsTests(InTempRuntime):
         real_new_vault = founder.new_vault
         real_randbelow = vault.secrets.randbelow
 
-        def spy_distribute(t, n, logger):
-            coeffs = real_distribute(t, n, logger)
+        def spy_distribute(t, n, logger, **options):
+            coeffs = real_distribute(t, n, logger, **options)
             captured_coeffs_ref.append(coeffs)
             captured_secrets_hex.extend(to_hex(c) for c in coeffs)
             return coeffs

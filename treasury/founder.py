@@ -133,9 +133,13 @@ def issue_certificates(founder_key, n: int, expires: str, log) -> bool:
     return True
 
 
-def distribute_shares(t: int, n: int, log, weak: str | None = None) -> list[int]:
+def distribute_shares(t: int, n: int, log, weak: str | None = None,
+                      accept=None) -> list[int]:
     """Pick random s in Z_q, split into n shares (threshold t), and write each
     member's private share file runtime/Mi/share.json.
+
+    accept(coefficients), if given, runs before any file is written; if it raises,
+    the share files on disk are left as they were.
 
     In weak mode --weak no-share-check (bonus attack A6), M4 receives a bad
     share (s_4 + 1 mod q) while the real polynomial coefficients are returned
@@ -145,6 +149,12 @@ def distribute_shares(t: int, n: int, log, weak: str | None = None) -> list[int]
         raise ValueError(f"require 1 <= t <= n, got t={t}, n={n}")
     secret = 1 + secrets.randbelow(Q - 1)
     coefficients, shares = make_shares(secret, t, n, Q)
+    if accept is not None:
+        try:
+            accept(coefficients)
+        except BaseException:
+            _erase_int_list(coefficients)
+            raise
     if weak == NO_SHARE_CHECK:
         log.warning("WEAK MODE: no-share-check — giving M4 a bad share "
                     "(s_4 + 1 mod q) while keeping real commitments")
@@ -273,16 +283,18 @@ def _erase_int_list(values: list[int] | None) -> None:
 
 def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
                     plaintext: bytes, log, weak: str | None = None) -> None:
-    """Full Phase 2 setup: shares -> commitments -> vault -> erase s, a_i, u, r."""
+    """Full Phase 2 setup: commitments -> shares (written only once the server has
+    accepted the commitments) -> vault -> erase s, a_i, u, r."""
     coefficients: list[int] | None = None
     try:
-        if weak is None:
-            coefficients = distribute_shares(t, n, log)
-        else:
-            coefficients = distribute_shares(t, n, log, weak=weak)
         with socket.create_connection((host, port),
                                       timeout=SOCKET_TIMEOUT_SECONDS) as sock:
-            commitments = upload_commitments(sock, founder_key, t, n, coefficients, log)
+            commitments: list[int] = []
+
+            def upload(values: list[int]) -> None:
+                commitments.extend(upload_commitments(sock, founder_key, t, n, values, log))
+
+            coefficients = distribute_shares(t, n, log, weak=weak, accept=upload)
             create_and_upload_vault(sock, founder_key, vault_public_key(commitments), plaintext, log)
     finally:
         # s and a_1..a_(t-1) are overwritten and cleared here; u, m, and r are
@@ -291,8 +303,13 @@ def run_vault_setup(founder_key, t: int, n: int, host: str, port: int,
         coefficients = None
         del coefficients
         gc.collect()
-        log.info("erased setup secrets (s, a_1..a_%d, u, r); none remain in memory or on disk",
-                 t - 1)
+        if t == 1:
+            names = "s"
+        elif t == 2:
+            names = "s, a_1"
+        else:
+            names = f"s, a_1..a_{t - 1}"
+        log.info("erased setup secrets (%s, u, r); none remain in memory or on disk", names)
 
 
 def main():

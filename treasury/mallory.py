@@ -368,7 +368,10 @@ def relay(src_sock, src_channel: SecureChannel, dst_sock, dst_channel: SecureCha
         try:
             frame = recv_bytes(src_sock)
         except (ProtocolError, OSError, ConnectionError) as exc:
-            LOG.info("[A1] %s: connection closed/errored (%s)", direction_label, exc)
+            # Once the other direction has ended, Mallory closes both sockets
+            # herself, so the error here is expected (WinError 10038 on Windows).
+            if not stop_event.is_set():
+                LOG.info("[A1] %s: connection closed/errored (%s)", direction_label, exc)
             stop_event.set()
             return
         if frame is None:
@@ -428,9 +431,10 @@ def relay(src_sock, src_channel: SecureChannel, dst_sock, dst_channel: SecureCha
 
             if replay_nth is not None and frame_index == replay_nth:
                 LOG.warning(
-                    "[A1][REPLAY] resending frame #%d verbatim (same nonce, "
-                    "same ciphertext) -- expect the receiver to close the "
-                    "connection on the repeated counter", frame_index,
+                    "[A1][REPLAY] resending the frame with counter %d verbatim (same "
+                    "nonce, same ciphertext) -- expect the receiver to close the "
+                    "connection on the repeated counter",
+                    int.from_bytes(dst_channel_frame[:12], "big"),
                 )
                 send_bytes(dst_sock, dst_channel_frame)  # literally the same bytes again
         except (ProtocolError, OSError, ConnectionError) as exc:

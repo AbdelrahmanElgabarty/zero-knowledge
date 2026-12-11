@@ -48,7 +48,7 @@ python -m treasury.member --name M1 --register --login interactive --spend 50 --
 python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
 ```
 
-Use `--register` on a member's first command after the server starts.
+Use `--register` on a member's first command after a fresh start. The server keeps the first `X_M` registered for each name in `runtime/server/registered.json`, also across restarts.
 
 ## Milestone 2: shared vault key
 
@@ -58,7 +58,7 @@ Two openings of the same vault with different members:
 python -m treasury.server               # leave running
 python -m treasury.founder --vault --t 3 --n 5
 
-python -m treasury.member --name M1 --register --share-check --open --send-share
+python -m treasury.member --name M1 --register --open --send-share
 python -m treasury.member --name M3 --register --send-share
 python -m treasury.member --name M5 --register --send-share
 
@@ -68,6 +68,8 @@ python -m treasury.member --name M5 --send-share
 ```
 
 `server.log` shows `vault opened` twice with the same `sha256`. With two shares the vault stays closed.
+
+`--send-share` always checks the member's share first. `--share-check` runs only that check, without sending anything (used in attack A6).
 
 **Other t and n** (example 2 of 4; for 4 of 5 change the numbers and use M1 to M5). After deleting `runtime/`:
 
