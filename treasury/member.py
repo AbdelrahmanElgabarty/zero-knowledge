@@ -518,8 +518,9 @@ class MemberClient:
         ok = i <= n and verify_share(share.value, i, commitments, p, q, g)
         g_s = pow(g, share.value, p)
         h_i = verification_key(i, commitments, p, q)
-        self.log.info("share check %s: g^s_%d=%s h_%d=%s (t=%d n=%d): %s", self.identity.name,
-                      i, short(g_s), i, short(h_i), t, n, "OK" if ok else "FAILED")
+        self.log.info("share check %s: g^s_%d=%s h_%d=%s (t=%d n=%d) g^(s_%d) = h_%d: %s",
+                      self.identity.name, i, short(g_s), i, short(h_i), t, n, i, i,
+                      "OK" if ok else "FAILED")
         if ok:
             self.h_i = h_i  # the verification key the proof of a decryption share uses
             return True
@@ -728,7 +729,7 @@ class MemberClient:
         ok = result.get("ok") is True
         if ok:
             self.store.set_registered(True)
-        self.log.info("login %s (%s): %s: %s", self.identity.name, mode, values,
+        self.log.info("login %s (%s): %s g^z = R*X^e: %s", self.identity.name, mode, values,
                       "OK" if ok else "FAILED")
         if not ok:
             self.log.error("if the server has no X_M for us (its folder was deleted), "

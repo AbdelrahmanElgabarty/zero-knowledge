@@ -20,7 +20,7 @@ class RejectM3Tests(CheatTestCase):
         self.assertFalse(self.send(3, cheat=True))
         wrong = self.true_d(3) * G % P
         self.assertEqual(self.lines("proof FAILED"),
-                         [f"decryption share from M3: d={short(wrong)} proof FAILED, rejected"])
+                         [f"decryption share from M3: d={short(wrong)} proof FAILED, rejected; g^z = T1*h_i^e and c1^z = T2*d^e: FAILED"])
         self.assertEqual(self.stored(), [1, 2])          # M3 is not in the set
         self.assertEqual(self.lines("vault opened"), [])
 

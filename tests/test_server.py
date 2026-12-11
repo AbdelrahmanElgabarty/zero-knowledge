@@ -133,9 +133,9 @@ class MemberClientTests(ServerTestCase):
                 self.assertTrue(client.login_noninteractive())
         # The server's non-interactive login line shows N, R, e and z, and its e
         # is the e the member computed.
-        values = re.search(r"non-interactive\): (N=\w{1,8} R=\w{1,8} e=\w{1,8} z=\w{1,8}): OK",
+        values = re.search(r"non-interactive\): (N=\w{1,8} R=\w{1,8} e=\w{1,8} z=\w{1,8}) g\^z = R\*X\^e: OK",
                            "\n".join(member_log.lines)).group(1)
-        self.assertIn(f"M1: login (non-interactive): {values} -> OK", self.log_text())
+        self.assertIn(f"M1: login (non-interactive): {values} g^z = R*X^e: OK", self.log_text())
 
     def test_second_registration_with_a_new_key_is_refused(self):
         peer = self.connect(self.identity())
