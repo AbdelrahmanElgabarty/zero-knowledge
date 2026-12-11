@@ -57,6 +57,7 @@ ICS505 Cryptography, German International University
 | Request `op`, `body` (e.g. `spend`, `{amount, reason}`) | Mi | Mi and server | Every request | Public |
 | Request number `seq` (must exceed the last accepted one) | Mi (counter in `member_state.json`) | Mi and server | Every request | Public |
 | Request `sig` on `["request", GROUP, name, seq, op, body]` | Mi | Mi and server | Every request | Public |
+| Ledger: the accepted requests in order, each `{group, name, op, seq, body, sig}` | Server | Server (kept in memory) | Each accepted request | Public |
 
 ### Milestone 2: the vault key
 
