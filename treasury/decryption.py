@@ -60,4 +60,3 @@ def combine(c2: int, ds: dict, S) -> int:
     for i in S:
         D = D * pow(ds[i], lagrange_coefficient(i, S, q), p) % p
     return c2 * pow(D, -1, p) % p
- 

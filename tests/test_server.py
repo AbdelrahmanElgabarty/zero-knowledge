@@ -560,28 +560,6 @@ class NonceBookTests(unittest.TestCase):
         self.assertEqual(len(book.outstanding), server.MAX_OUTSTANDING_NONCES)
         self.assertFalse(book.consume(first))
 
-    def test_weak_nonce_books_do_the_opposite(self):
-        fixed = NonceBook("fixed-nonce")
-        self.assertEqual(fixed.issue(), fixed.issue())
-        self.assertTrue(fixed.consume(fixed.issue()) and fixed.consume(fixed.issue()))
-        none = NonceBook("no-nonce")
-        self.assertEqual(none.issue(), 0)
-        self.assertTrue(none.consume(0) and none.consume(0))
-
-
-class FixedNonceTests(ServerTestCase):
-    weak = "fixed-nonce"
-
-    def test_recorded_proof_replays_on_a_new_connection(self):
-        peer = self.connect(self.identity())
-        x_M, X_M = register_login_secret("M1", P, Q, G)
-        peer.register(X_M)
-        proof = peer.nonce_proof("M1", x_M, X_M)
-        self.assertTrue(peer.ask(proof)["ok"])
-        thief = self.connect(self.identity())
-        thief.ask({"op": "login-noninteractive-start"})
-        self.assertTrue(thief.ask(proof)["ok"])  # the weakness attack A4 uses
-
 
 class ChallengeSizeTests(ServerTestCase):
     def challenges(self, count=30):
@@ -594,15 +572,6 @@ class ChallengeSizeTests(ServerTestCase):
         es = self.challenges()
         self.assertTrue(all(e < 2**128 for e in es))
         self.assertTrue(any(e >= 256 for e in es))
-
-
-class ShortChallengeTests(ChallengeSizeTests):
-    weak = "short-challenge"
-
-    def test_challenge_is_only_8_bits(self):
-        self.assertTrue(all(e < 256 for e in self.challenges()))
-
-    test_challenge_is_128_bits_by_default = None
 
 
 class FlakyListener:

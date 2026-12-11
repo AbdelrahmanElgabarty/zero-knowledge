@@ -1,19 +1,18 @@
 """
 treasury/mallory.py
 
-Member D's attack module for the "Zero Knowledge" treasury project.
+The attacker program of the "Zero Knowledge" treasury project.
 
 A1 (Milestone 1): MITM proxy exploiting `--weak unsigned-handshake`, which
 makes the SERVER skip checking the member's step-3 signature, and the
 MEMBER skip checking the server's step-2 signature. With both checks off,
-Mallory can sit in the middle of the 3-message handshake in section 1 of
-WIRE_PROTOCOL.md and nobody notices.
+Mallory can sit in the middle of the 3-message handshake and nobody notices.
 
 Run:
     python -m treasury.mallory --attack A1 --weak unsigned-handshake
 
-THE HANDSHAKE, AS SPECIFIED IN docs/WIRE_PROTOCOL.md
------------------------------------------------------
+THE HANDSHAKE
+-------------
     1  member -> server : {"cert": <member cert>, "X": <hex P-256 point>}
     2  server -> member : {"cert": <server cert>, "Y": <hex point>, "sig": <hex>}
     3  member -> server : {"sig": <hex>}
@@ -349,8 +348,8 @@ def _coerce_like(original, raw_cli_value: str):
 # ---------------------------------------------------------------------------
 # The relay loop: decrypt on one channel, log, (optionally tamper), and
 # re-encrypt on the other channel's SEND key. Encrypted frames are raw
-# bytes (nonce || ciphertext+tag) per section 2 of WIRE_PROTOCOL.md, sent
-# with framing.send_bytes/recv_bytes -- NOT send_json/recv_json.
+# bytes (nonce || ciphertext+tag), sent with framing.send_bytes/recv_bytes
+# -- NOT send_json/recv_json.
 # ---------------------------------------------------------------------------
 
 def relay(src_sock, src_channel: SecureChannel, dst_sock, dst_channel: SecureChannel,
@@ -402,7 +401,7 @@ def relay(src_sock, src_channel: SecureChannel, dst_sock, dst_channel: SecureCha
             # Demonstrates "Mallory cannot alter the signed request": we
             # mutate the body but keep the ORIGINAL signature. The sig was
             # computed over the untampered transcript, so the server's
-            # signature check (section 2, "Signed request") must reject it.
+            # signature check must reject it.
             body = obj["body"] if isinstance(obj["body"], dict) else {}
             if tamper_field in body:
                 old_value = body[tamper_field]
@@ -473,7 +472,7 @@ def run_a1(listen_host: str, listen_port: int, server_host: str, server_port: in
 
 def main():
     parser = argparse.ArgumentParser(description="Mallory: attacker program for the Zero Knowledge treasury project.")
-    parser.add_argument("--attack", required=True, choices=["A1", "A2", "A3", "A4", "A5", "A6", "A7"])
+    parser.add_argument("--attack", required=True, choices=["A1"])
     parser.add_argument("--weak", required=True, choices=sorted(WEAKNESS_NAMES))
     parser.add_argument("--listen-host", default=HOST)
     parser.add_argument("--listen-port", type=int, default=MALLORY_PORT)
@@ -491,14 +490,10 @@ def main():
     args = parser.parse_args()
     validate_group()  # same safety check every other entry point runs first
 
-    if args.attack == "A1":
-        if args.weak != "unsigned-handshake":
-            LOG.warning("A1 normally targets --weak unsigned-handshake, got --weak %s", args.weak)
-        run_a1(args.listen_host, args.listen_port, args.server_host, args.server_port,
-               args.tamper_field, args.tamper_value, args.replay_nth)
-    else:
-        LOG.error("Attack %s is out of scope for now -- skip per the current sprint plan.", args.attack)
-        raise SystemExit(1)
+    if args.weak != "unsigned-handshake":
+        LOG.warning("A1 normally targets --weak unsigned-handshake, got --weak %s", args.weak)
+    run_a1(args.listen_host, args.listen_port, args.server_host, args.server_port,
+           args.tamper_field, args.tamper_value, args.replay_nth)
 
 
 if __name__ == "__main__":

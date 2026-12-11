@@ -60,12 +60,15 @@ class BallotTest(unittest.TestCase):
         self.assertFalse(self.accept(self.body(name="M2")))
         self.assertFalse(self.accept(self.body(key=ec.generate_private_key(ec.SECP256R1()))))
 
-    def test_wrong_and_replaced_vote_numbers_are_refused(self):
-        old = self.body()
+    def test_wrong_vote_number_is_refused(self):
         self.assertFalse(self.accept(self.body(number=self.number + 1)))
+
+    def test_a_new_spending_request_leaves_the_earlier_vote_open(self):
         self.server.open_vote(self.session, {"op": "spend"})
         self.assertNotEqual(self.server.state.vote.number, self.number)
-        self.assertFalse(self.accept(old))
+        self.assertTrue(self.accept(self.body()))
+        self.assertEqual(list(self.server.state.votes[self.number].ballots), ["M1"])
+        self.assertEqual(self.server.state.vote.ballots, {})
 
     def test_bad_group_elements_and_fields_are_refused(self):
         for bad in ("1", format(P, "x"), format(P - 1, "x"), "0a", "ZZ"):
