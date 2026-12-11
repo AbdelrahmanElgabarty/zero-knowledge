@@ -156,13 +156,13 @@ python -m treasury.member --name M4 --register --send-share
 
 ## Bonus attack A6: dishonest founder
 
-The founder gives M4 a bad share in both runs.
+The dishonest founder gives M4 a bad share in both runs (`--cheat M4`).
 
 Weak (M4 does not check; an opening that uses M4 fails):
 
 ```bash
 python -m treasury.server
-python -m treasury.founder --vault --t 3 --n 5 --weak no-share-check
+python -m treasury.founder --vault --t 3 --n 5 --cheat M4
 python -m treasury.member --name M4 --register --weak no-share-check --share-check
 python -m treasury.member --name M1 --register --weak no-share-check --open --send-share
 python -m treasury.member --name M2 --register --weak no-share-check --send-share
@@ -181,7 +181,7 @@ Secure (M4 checks its share and complains): fresh start, then
 
 ```bash
 python -m treasury.server
-python -m treasury.founder --vault --t 3 --n 5 --weak no-share-check
+python -m treasury.founder --vault --t 3 --n 5 --cheat M4
 python -m treasury.member --name M4 --register --share-check
 ```
 
