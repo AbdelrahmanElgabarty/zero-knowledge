@@ -103,7 +103,7 @@ class CollectingTests(OpeningTestCase):
         for count, i in enumerate((1, 3, 5), 1):
             shown = " ".join(f"{key}={bodies[i][key][:8]}" for key in ("d", "T1", "T2", "z"))
             expected.append(f"M{i}: decryption share from M{i}: {shown} -> proof OK, stored, "
-                            f"shares collected: {count}, t=3")
+                            f"shares collected: {count}, t=3; g^z = T1*h_i^e and c1^z = T2*d^e: OK")
         self.assertEqual(self.share_lines(), expected)
         for body in bodies.values():
             for value in body.values():
@@ -141,7 +141,7 @@ class CollectingTests(OpeningTestCase):
             self.assertEqual(self.open(peer), OK, name)
             self.assertEqual(self.share(peer, self.answer_body(i)), OK, name)
             self.assertEqual(self.stored(), [i])
-            self.assertTrue(self.share_lines()[-1].endswith(f"shares collected: 1, t={t}"))
+            self.assertTrue(self.share_lines()[-1].endswith(f"shares collected: 1, t={t}; g^z = T1*h_i^e and c1^z = T2*d^e: OK"))
 
     def test_z_zero_is_in_range_but_its_proof_fails(self):
         self.setup_treasury()
@@ -335,7 +335,7 @@ class ProofCheckTests(OpeningTestCase):
         self.assertEqual(self.stored(), [1, 2, 4])
         rejected = [line for line in self.share_lines() if "proof FAILED" in line]
         self.assertEqual(len(rejected), 1)
-        self.assertEqual(rejected[0], f"decryption share from M3: d={bad['d'][:8]} proof FAILED, rejected")
+        self.assertEqual(rejected[0], f"decryption share from M3: d={bad['d'][:8]} proof FAILED, rejected; g^z = T1*h_i^e and c1^z = T2*d^e: FAILED")
 
     def test_a_rejected_member_may_send_a_good_share_afterwards(self):
         self.setup_treasury()
