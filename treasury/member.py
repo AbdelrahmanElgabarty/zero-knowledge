@@ -44,10 +44,8 @@ from .requests import CONTROL_OPS, sign_request
 from .sharing import vault_public_key, verification_key, verify_share
 from .voting import encrypt_vote, sign_ballot
 
-# p, q, g (founder role) and send_bytes/recv_bytes (server role) are not on
-# develop yet, so they are looked up in their modules when they are used.
 UNSIGNED_HANDSHAKE = "unsigned-handshake"
-# Required for capture 1 but not (yet) listed in config.WEAKNESS_NAMES.
+# Capture 1 (1_plain): frames after the handshake are sent without encryption.
 NO_ENCRYPTION = "no-encryption"
 # Attack A5 (M2): d_i is sent without the proof T_1, T_2, z.
 NO_PROOF = "no-proof"
@@ -574,11 +572,11 @@ class MemberClient:
         return parse_hex(vault, "c1", 4 * ELEMENT_HEX_DIGITS)
 
     def send_decryption_share(self, share: Share) -> bool:
-        """Agree to the opening (M2 build 5): send d_i = c_1^(s_i) mod p with the proof
-        T_1, T_2, z made by make_dec_share (M2-05), as the signed request
+        """Agree to the opening: send d_i = c_1^(s_i) mod p with the proof
+        T_1, T_2, z made by make_dec_share, as the signed request
         "decryption-share" with body {d, T1, T2, z} in lowercase hex (e is not sent).
 
-        The share is checked first (M2-19), which also gives h_i. A member whose share
+        The share is checked first, which also gives h_i. A member whose share
         check failed refuses to take part and sends nothing. True if the server
         accepted the share (its proof checked out and it was stored)."""
         name, i = self.identity.name, share.index
@@ -670,7 +668,7 @@ class MemberClient:
                       short_sig(ballot_sig),
                       "ACCEPTED" if ok else f"REJECTED ({rejection_reason(reply)})")
         return ok
-    
+
     def get_tally(self) -> tuple[int, int, int]:
         """Fetch the current vote's tally with a signed get-tally request:
         (vote number, C_1, C_2). C_1 and C_2 are the products of all n ballots."""

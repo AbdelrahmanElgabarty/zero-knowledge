@@ -27,10 +27,6 @@ founder_secret*
 .vscode/
 .idea/
 
-# Per-session AI coordinator state — not useful to other members or their agents
-.handoff/
-A_PROGRESS.md
-
 runtime/
 # Raw screen recordings stay local; only the re-encoded demo (recordings/*.mp4) is committed
 recordings/*.mov

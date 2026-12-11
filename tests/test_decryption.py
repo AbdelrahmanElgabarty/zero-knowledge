@@ -105,26 +105,26 @@ class TestCombine(unittest.TestCase):
         self.s, self.shares, self.h_i, self.h = make_club(3, 5)
         self.m, self.c1, self.c2 = make_ciphertext(self.h)
         self.d = {i: pow(self.c1, s, p) for i, s in self.shares.items()}
- 
+
     def test_two_different_sets_give_the_same_m(self):
         for S in [(1, 3, 5), (2, 4, 5), (1, 2, 3)]:
             self.assertEqual(dec.combine(self.c2, self.d, S), self.m)
- 
+
     def test_two_shares_give_a_wrong_m(self):
         self.assertNotEqual(dec.combine(self.c2, self.d, (1, 2)), self.m)
- 
+
     def test_cheater_gives_a_wrong_m(self):
         d = dict(self.d)
         d[3] = d[3] * g % p
         self.assertNotEqual(dec.combine(self.c2, d, (1, 3, 5)), self.m)
- 
+
     def test_other_t_and_n(self):
         for t, n, S in [(2, 4, (2, 4)), (4, 5, (1, 2, 3, 5)), (1, 1, (1,))]:
             s, shares, _, h = make_club(t, n)
             m, c1, c2 = make_ciphertext(h)
             d = {i: pow(c1, shares[i], p) for i in S}
             self.assertEqual(dec.combine(c2, d, S), m, (t, n))
- 
- 
+
+
 if __name__ == "__main__":
     unittest.main()

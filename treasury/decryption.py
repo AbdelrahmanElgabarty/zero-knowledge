@@ -1,11 +1,10 @@
-"""Milestone 2, Nourine: decryption share + proof (M2-05).
+"""Milestone 2, Nourine: decryption share + proof.
 
 Layout of a decryption share (all lowercase hex strings):  {"d", "T1", "T2", "z"}
 Exponents are mod q, group elements mod p.
 """
 import secrets
 
-# >>> If the starter keeps these elsewhere, edit ONLY these two import lines. <<<
 from treasury.config import g, p, q
 from treasury.encoding import H, is_valid_element
 
@@ -20,7 +19,7 @@ def _unhex(s) -> int:
     return int(s, 16)
 
 
-# ==== M2-05 Decryption share with proof ====================================================
+# ==== Decryption share with proof ====================================================
 def make_dec_share(i: int, s_i: int, c1: int, h_i: int, d: int = None) -> dict:
     """Member i: d_i = c1^s_i, plus a proof that the SAME s_i is behind h_i = g^s_i and d_i.
     Proof: random w, T1 = g^w, T2 = c1^w, e = H("dec", i, c1, h_i, d_i, T1, T2), z = w + e*s_i mod q.
@@ -37,7 +36,7 @@ def make_dec_share(i: int, s_i: int, c1: int, h_i: int, d: int = None) -> dict:
     z = (w + e * s_i) % q
     return {"d": _hx(d), "T1": _hx(T1), "T2": _hx(T2), "z": _hx(z)}
 
-# ==== M2-06 Verify a decryption share ======================================================
+# ==== Verify a decryption share ======================================================
 def verify_dec_share(i: int, c1: int, h_i: int, sh: dict):
     """Server side. Returns (ok, e). ok only if  g^z = T1 * h_i^e  AND  c1^z = T2 * d^e  (mod p)."""
     try:
@@ -51,10 +50,10 @@ def verify_dec_share(i: int, c1: int, h_i: int, sh: dict):
     ok2 = pow(c1, z, p) == T2 * pow(d, e, p) % p
     return ok1 and ok2, e
 
-# ==== M2-07 Combine shares =================================================================
+# ==== Combine shares =================================================================
 def combine(c2: int, ds: dict, S) -> int:
     """ds maps member index -> d_i (int). D = product of d_i^lambda_i mod p; m = c2 * D^(-1) mod p."""
-    from treasury.sharing import lagrange_coefficient   # M2-04
+    from treasury.sharing import lagrange_coefficient
     S = sorted(S)
     D = 1
     for i in S:

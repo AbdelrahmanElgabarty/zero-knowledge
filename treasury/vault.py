@@ -1,4 +1,4 @@
-"""Milestone 2, Nourine (M2-08): vault crypto.
+"""Milestone 2, Nourine: vault crypto.
 Vault = ElGamal encryption of a random group element m under the vault public key h.
 File key = HKDF-SHA256(m), salt = GROUP, info = b"ICS505-vault-file-key"; cipher = AES-256-GCM.
 Blob layout: 12-byte nonce || ciphertext+tag.   GROUP is also the GCM associated data.
@@ -9,7 +9,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-# >>> edit this import if the starter names differ <<<
 from treasury.config import GROUP, g, p, q
 
 _INFO = b"ICS505-vault-file-key"

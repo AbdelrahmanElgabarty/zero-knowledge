@@ -35,10 +35,6 @@ def to_hex(number: int) -> str:
     return format(number, "x")
 
 
-def from_hex(text: str) -> int:
-    return int(text, 16)
-
-
 def is_valid_element(u: Any) -> bool:
     """A received group element is accepted only if 1 < u < p and u^q mod p == 1."""
     if isinstance(u, bool) or not isinstance(u, int):
