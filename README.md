@@ -44,11 +44,19 @@ python -m treasury.founder              # issues the certificates
 
 ```bash
 python -m treasury.server               # leave running
-python -m treasury.member --name M1 --register --login interactive --spend 50 --reason pizza
-python -m treasury.member --name M2 --register --login noninteractive --spend 25 --reason snacks
+python -m treasury.member --name M1 --register --spend 50 --reason pizza
+python -m treasury.member --name M2 --register --spend 25 --reason snacks
 ```
 
-Use `--register` on a member's first command after a fresh start. The server keeps the first `X_M` registered for each name in `runtime/server/registered.json`, also across restarts.
+Each member logs in both ways (interactive, then non-interactive). Use `--register` on a member's first command after a fresh start.
+
+Refused certificates (another founder, another group, wrong name) and a changed or replayed encrypted frame:
+
+```bash
+python -m unittest -v tests.test_server.HandshakeTests.test_certificate_from_someone_other_than_the_founder_is_refused tests.test_server.HandshakeTests.test_certificate_for_another_group_is_refused tests.test_server.HandshakeTests.test_certificate_with_a_non_member_name_is_refused tests.test_server.ChannelTests.test_tampered_frame_closes_the_connection tests.test_server.ChannelTests.test_replayed_frame_closes_the_connection
+```
+
+The replayed frame is also shown live in capture 6.
 
 ## Milestone 2: shared vault key
 
@@ -67,9 +75,13 @@ python -m treasury.member --name M4 --register --send-share
 python -m treasury.member --name M5 --send-share
 ```
 
-`server.log` shows `vault opened` twice with the same `sha256`. With two shares the vault stays closed.
+`server.log` shows `vault opened` twice with the same `sha256`. After only two shares it logs `fewer than t: the vault stays closed`.
 
-`--send-share` always checks the member's share first. `--share-check` runs only that check, without sending anything (used in attack A6).
+s exists nowhere after setup:
+
+```bash
+python -m unittest -v tests.test_founder.FounderEraseSecretsTests
+```
 
 **Other t and n** (example 2 of 4; for 4 of 5 change the numbers and use M1 to M5). After deleting `runtime/`:
 
@@ -204,6 +216,8 @@ python -m treasury.member --name M1 --register --login interactive --spend 50 --
 ```
 
 **`captures/3_A1_mitm`**: the weak A1 commands above.
+
+Captures 4 and 5 belong to attacks A3 and A4, which we did not choose.
 
 **`captures/6_replayed_frame`** (the repeated frame closes the connection)
 
