@@ -1,0 +1,19 @@
+mallory  17:06:37  [A1] Mallory listening on 127.0.0.1:6000 (group=16003070-16006612-16007284-16008929), will impersonate whoever connects to the real server at 127.0.0.1:5050
+mallory  17:06:37  === New connection from ('127.0.0.1', 63086) -- starting A1 MITM ===
+mallory  17:06:37  [A1][member-side] step 1 RECEIVED: name=M1 X=042c9ede cert_sig=b7d4bd6c
+mallory  17:06:37  [A1][server-side] step 1 SENT (impersonating M1): X_mallory=04778286
+mallory  17:06:37  [A1][server-side] step 2 RECEIVED from REAL server: cert_name=server Y=04248360 sig= (this certificate is genuine)
+mallory  17:06:37  [A1][member-side] step 2 SENT to M1: real server cert + Y_mallory=049f908f + EMPTY signature -- this is the forgery
+mallory  17:06:37  [A1][member-side] step 3 RECEIVED from M1: sig=(empty)
+mallory  17:06:37  [A1][server-side] step 3 SENT to real server: EMPTY signature (works only because the server is weak)
+mallory  17:06:37  [A1] Both fake handshakes complete for M1. Two independent AES-256-GCM channels established -- M1 and the real server each believe they're talking directly to each other.
+mallory  17:06:37  [A1][PLAINTEXT] M1 -> Mallory -> server | op=register | full={'op': 'register', 'X_M': 'e6de0d985eff57569cfe3ed6014db05cf956cf360404f87439f59fe122495009df993f80e0715da902267d7bd5f957d057235f1bb14bedd7f3e3223696bafdfefb4b13d949602ebf417fdab926bf9c4cd8787e965d9aca78f864d5324021c6967d84c0a395ef4839c4a1da8d4a7f0b86bca76961e43b160b00c08edd971d0b23339c0f1071c37c51e1eae75cc616186a80ada2915ca5d292cf020b4b8bedb273222265c07dec121811da887a22a1d14bcc564c18b085f84bd06b5de3338666fc0dc7f4962f8553a614d2f8d884dfe00f370601dcb8508fac697c4a2618bd12357445a3d01dc86870422e9ae54952115c2541c1c457ad3c151b6dfb9be6f49afc'}
+mallory  17:06:37  [A1][PLAINTEXT] server -> Mallory -> M1 | op=register-result | full={'op': 'register-result', 'ok': True}
+mallory  17:06:38  [A1][PLAINTEXT] M1 -> Mallory -> server | op=login-interactive | full={'op': 'login-interactive', 'R': 'e8a96baf90cded329e36411749a65fcfd2d9a6e0ffa4172b601c0357df03f3dec3da41a7784c2849f658f55f752aab9a6f851312d79f22627dea67b13e43638d961c095e524fa6f06074ebe99fea921a9c47393417668c796472a88a3b0fb72ceac36974aa19aaa2876d38ebc1aa8c2dbc42c5c7783dfed658c9a757e5385288ef5250fa7fb774b1af23c0835ff826a9d236132deef6336548c451595d9c5678ae0abbd1e81403a9d29d62cb432fa54fb0b58a34b96aad2fadb9bb223950fd1866abc333eaa14e8aca6d82f0e1547c4ddd24a9471f1930bbc343848f8bb76970a8fbd93800f641efa82122ef971ce26c9d032b0ec1c1cc943e3173679b364c04'}
+mallory  17:06:38  [A1][PLAINTEXT] server -> Mallory -> M1 | op=login-challenge | full={'op': 'login-challenge', 'e': '2146b17f12c72a8e8e1ac108f5671f18'}
+mallory  17:06:38  [A1][PLAINTEXT] M1 -> Mallory -> server | op=login-proof | full={'op': 'login-proof', 'z': '4125b30e65a54ff26303c8951740e6d07c7b22fd95735b346c005194f4398e2b0cce3e545a98f901346c8a271366de65d7975eff260ba75a5d173c7321f8e65a0806230481fd273faeca4cc1178d859061a5b442068668b713cb0385383ef0b0a29d60ce5c93daafb3dd079dc0214a7ad951bfff45f6b4f1b5d703c3466ff97c3f743ef603ccda01864524a2649e7c67abec1f2fb2535a16325fa2c8f3e1313fa2b2278d4876e7186325f2ef042c05e41fd8d1e982bb4aa4237e621be5dba54aa053a3e0de48e35eeab3f613aaa9875a3be0e501b1191f1b48ab7d290dd12b3e584fc425c6d98952916406ff16db243a89d5b3e97777f18484ecf0043db4dcd9'}
+mallory  17:06:38  [A1][PLAINTEXT] server -> Mallory -> M1 | op=login-result | full={'op': 'login-result', 'ok': True}
+mallory  17:06:38  [A1][PLAINTEXT] M1 -> Mallory -> server | op=spend | full={'op': 'spend', 'seq': 1, 'body': {'amount': 50, 'reason': 'pizza'}, 'sig': '30450220159fd9d83e108b8defd45f921edf14d033cfbe81282b64d8cc922deabce27eaa0221009bea151b21ea7ea514fa26a62351a04541344b2437460cd08d596f382d0dc8ce'}
+mallory  17:06:38  [A1][PLAINTEXT] server -> Mallory -> M1 | op=request-result | full={'op': 'request-result', 'ok': True}
+mallory  17:06:38  [A1] M1 -> Mallory -> server: peer closed the connection
+mallory  17:06:38  === Connection from ('127.0.0.1', 63086) finished ===

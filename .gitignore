@@ -19,8 +19,14 @@ founder_secret*
 
 # Logs (keep sample logs you intend to submit elsewhere, e.g. captures/)
 *.log
+# ...except the logs that belong with each capture (they are part of the submission)
+!captures/**/*.log
 
 # OS/editor cruft
 .DS_Store
 .vscode/
 .idea/
+
+runtime/
+# Raw screen recordings stay local; only the re-encoded demo (recordings/*.mp4) is committed
+recordings/*.mov

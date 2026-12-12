@@ -1,0 +1,14 @@
+founder  17:06:31  setup requested for GROUP 16003070-16006612-16007284-16008929, threshold t=3, n=5
+founder  17:06:31  founder key pair created, public key hash e31a8a6b (private key stays in runtime\founder; public key also at runtime\founder.pub)
+founder  17:06:31  received public key of server: hash 6541ead1 (from runtime\server\public_key.pem)
+founder  17:06:31  received public key of M1: hash cd5f3f11 (from runtime\M1\public_key.pem)
+founder  17:06:31  received public key of M2: hash ebbbe220 (from runtime\M2\public_key.pem)
+founder  17:06:31  received public key of M3: hash b0d3e90a (from runtime\M3\public_key.pem)
+founder  17:06:31  received public key of M4: hash 17b61d92 (from runtime\M4\public_key.pem)
+founder  17:06:31  received public key of M5: hash 1e72fab5 (from runtime\M5\public_key.pem)
+founder  17:06:31  issued certificate to server: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 6541ead1, signed bytes hash a9934cd3, sig fa64ecf3, written to runtime\server
+founder  17:06:31  issued certificate to M1: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash cd5f3f11, signed bytes hash 5a0caa72, sig b7d4bd6c, written to runtime\M1
+founder  17:06:31  issued certificate to M2: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash ebbbe220, signed bytes hash 72010fa4, sig d556253c, written to runtime\M2
+founder  17:06:31  issued certificate to M3: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash b0d3e90a, signed bytes hash a84e0833, sig 8f7bcde7, written to runtime\M3
+founder  17:06:31  issued certificate to M4: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 17b61d92, signed bytes hash 125ae0c5, sig b9a7deb1, written to runtime\M4
+founder  17:06:31  issued certificate to M5: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 1e72fab5, signed bytes hash 2d5afa80, sig 2b479d44, written to runtime\M5

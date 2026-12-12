@@ -1,0 +1,14 @@
+M1       17:06:29  created own P-256 key pair, public key hash cd5f3f11 (private key stays in runtime\M1; public key written to runtime\M1\public_key.pem for the founder)
+M1       17:06:37  WEAK MODE: unsigned-handshake
+M1       17:06:37  connected to 127.0.0.1:6000
+M1       17:06:37  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=042c9ede
+M1       17:06:37  handshake: server certificate OK (group 16003070-16006612-16007284-16008929) founder sig=fa64ecf3
+M1       17:06:37  handshake: Y=049f908f accepted WITHOUT a server signature (weak)
+M1       17:06:37  handshake: sent our signature sig=(none)
+M1       17:06:37  channel: session keys derived, AES-256-GCM on
+M1       17:06:38  register M1: X_M=e6de0d98 accepted
+M1       17:06:38  login (interactive): sending R=e8a96baf
+M1       17:06:38  login M1 (interactive): R=e8a96baf e=2146b17f z=4125b30e g^z = R*X^e: OK
+M1       17:06:38  request M1 seq 1 spend {"amount": 50, "reason": "pizza"}: sending, sig=159fd9d8
+M1       17:06:38  request M1 seq 1 spend: accepted by the server
+M1       17:06:38  connection closed

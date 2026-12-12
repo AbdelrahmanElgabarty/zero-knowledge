@@ -1,0 +1,14 @@
+mallory  17:06:55  [A1] Mallory listening on 127.0.0.1:6000 (group=16003070-16006612-16007284-16008929), will impersonate whoever connects to the real server at 127.0.0.1:5050
+mallory  17:06:56  === New connection from ('127.0.0.1', 63098) -- starting A1 MITM ===
+mallory  17:06:56  [A1][member-side] step 1 RECEIVED: name=M1 X=045e9a8f cert_sig=f6f01d26
+mallory  17:06:56  [A1][server-side] step 1 SENT (impersonating M1): X_mallory=046ac788
+mallory  17:06:56  [A1][server-side] step 2 RECEIVED from REAL server: cert_name=server Y=04b30eea sig= (this certificate is genuine)
+mallory  17:06:56  [A1][member-side] step 2 SENT to M1: real server cert + Y_mallory=04950127 + EMPTY signature -- this is the forgery
+mallory  17:06:56  [A1][member-side] step 3 RECEIVED from M1: sig=(empty)
+mallory  17:06:56  [A1][server-side] step 3 SENT to real server: EMPTY signature (works only because the server is weak)
+mallory  17:06:56  [A1] Both fake handshakes complete for M1. Two independent AES-256-GCM channels established -- M1 and the real server each believe they're talking directly to each other.
+mallory  17:06:56  [A1][PLAINTEXT] M1 -> Mallory -> server | op=register | full={'op': 'register', 'X_M': 'd2fd43302acd206a940246df1b974efa792436a9bdb337674710dd351a035a9203de66f66f031541bad9a12e1bb615177bd4eb79311fe2fff9a2a01d6b4bed389dcc986796985172039dac8350bcc051ab6b04e161ae4fa7b6fe375f05962d35ed8706126f677419bbf06befbc8920e0b7458c04a0be534f57292a50f02dadb586a7ff142523e7922bf3e35ed2553648babba880273e72c70b33cfe870aaf7c89c3f1c9baf41e5e41d257eaffa306367f7edfe5d50a811e04d2f1cdfc112051b19d7c1ca5ba6a1e03a9f08a58425e919b17ba5aace1b08f42545325db507693d2cdc99df23b2988944cf6048341952f4f196f0b88eb8b137431aef6650cf9757'}
+mallory  17:06:56  [A1][REPLAY] resending the frame with counter 0 verbatim (same nonce, same ciphertext) -- expect the receiver to close the connection on the repeated counter
+mallory  17:06:56  [A1][PLAINTEXT] server -> Mallory -> M1 | op=register-result | full={'op': 'register-result', 'ok': True}
+mallory  17:06:56  [A1] server -> Mallory -> M1: peer closed the connection
+mallory  17:06:56  === Connection from ('127.0.0.1', 63098) finished ===
