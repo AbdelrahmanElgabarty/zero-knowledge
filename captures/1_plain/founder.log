@@ -1,15 +1,14 @@
-founder  01:07:50  setup requested for GROUP 16003070-16006612-16007284-16008929, threshold t=3, n=5
-founder  01:07:50  founder key pair created, public key hash 562d17eb (private key stays in runtime\founder; public key also at runtime\founder.pub)
-founder  01:07:50  received public key of server: hash b444326f (from runtime\server\public_key.pem)
-founder  01:07:50  received public key of M1: hash f3ee289d (from runtime\M1\public_key.pem)
-founder  01:07:50  received public key of M2: hash 16af3887 (from runtime\M2\public_key.pem)
-founder  01:07:50  received public key of M3: hash 3296e4cb (from runtime\M3\public_key.pem)
-founder  01:07:51  received public key of M4: hash 3c27abe9 (from runtime\M4\public_key.pem)
-founder  01:07:51  received public key of M5: hash f5248152 (from runtime\M5\public_key.pem)
-founder  01:07:51  issued certificate to server: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash b444326f, signed bytes hash abe7e17f, sig b3794589, written to runtime\server
-founder  01:07:51  issued certificate to M1: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash f3ee289d, signed bytes hash d62d0691, sig 472055e6, written to runtime\M1
-founder  01:07:51  issued certificate to M2: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 16af3887, signed bytes hash 7ad19368, sig f8d2254e, written to runtime\M2
-founder  01:07:51  issued certificate to M3: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 3296e4cb, signed bytes hash 5141ea08, sig 881c8ad8, written to runtime\M3
-founder  01:07:51  issued certificate to M4: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 3c27abe9, signed bytes hash d74a2bbc, sig 39c26df8, written to runtime\M4
-founder  01:07:51  issued certificate to M5: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash f5248152, signed bytes hash 7a07e205, sig 2e288292, written to runtime\M5
-founder  01:07:51  TODO (Milestone 2): shares, commitments, encrypted vault, erase secrets
+founder  17:05:53  setup requested for GROUP 16003070-16006612-16007284-16008929, threshold t=3, n=5
+founder  17:05:53  founder key pair created, public key hash 40c9863f (private key stays in runtime\founder; public key also at runtime\founder.pub)
+founder  17:05:53  received public key of server: hash 51b8213e (from runtime\server\public_key.pem)
+founder  17:05:53  received public key of M1: hash cd151acb (from runtime\M1\public_key.pem)
+founder  17:05:53  received public key of M2: hash 20afe8c6 (from runtime\M2\public_key.pem)
+founder  17:05:53  received public key of M3: hash e03b07d6 (from runtime\M3\public_key.pem)
+founder  17:05:53  received public key of M4: hash ac0f0744 (from runtime\M4\public_key.pem)
+founder  17:05:53  received public key of M5: hash 699d77b2 (from runtime\M5\public_key.pem)
+founder  17:05:53  issued certificate to server: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 51b8213e, signed bytes hash 284efb96, sig a0db437d, written to runtime\server
+founder  17:05:53  issued certificate to M1: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash cd151acb, signed bytes hash f195cab4, sig 3f3c24ea, written to runtime\M1
+founder  17:05:53  issued certificate to M2: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 20afe8c6, signed bytes hash d8b0c993, sig e73b7e8b, written to runtime\M2
+founder  17:05:53  issued certificate to M3: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash e03b07d6, signed bytes hash c722c3b0, sig ed124999, written to runtime\M3
+founder  17:05:53  issued certificate to M4: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash ac0f0744, signed bytes hash e8954f34, sig 80714d2d, written to runtime\M4
+founder  17:05:53  issued certificate to M5: group 16003070-16006612-16007284-16008929, expires 2026-12-31, public key hash 699d77b2, signed bytes hash 77a0140b, sig 8a4456d8, written to runtime\M5

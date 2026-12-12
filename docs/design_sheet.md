@@ -34,6 +34,7 @@ ICS505 Cryptography, German International University
 | Server P-256 private key | Server | Server only (`runtime/server/private_key.pem`) | `server --keygen` | Secret |
 | Member P-256 private key | Mi | Mi only (`runtime/Mi/private_key.pem`) | `member --name Mi --keygen` | Secret |
 | Server and member public keys | Derived by their owner | Everyone (`public_key.pem`, then inside the certificate) | At `--keygen` | Public |
+| ECDSA signing nonce (not the login `k`); reusing one leaks the private key (attack A2) | The `cryptography` library, inside `sign` | Signer only; never stored | Every signature | Secret |
 | Certificate `{group, name, public_key, expires, sig}` for `server` and `M1..Mn`; `expires` is `2026-12-31` by default; `sig` is the founder's signature | Founder | Everyone (sent in the handshake) | Founder certificate run | Public |
 | `x` | Member | That member only; deleted after key derivation | Every connection | Secret |
 | `X = xP` (hex, uncompressed point) | Derived from `x` | Everyone | Every connection | Public |
@@ -101,6 +102,17 @@ ICS505 Cryptography, German International University
 | Proof of the tally share: `w` (secret); `T1`, `T2`, `e`, `z` (public), as in Milestone 2 with `C_1` | Mi | `w`: Mi only; rest: Mi and server | Tally decryption | `w` secret, rest public |
 | `g^T = C_2 / C_1^s` | Server (combines t tally shares) | Server | t accepted shares | Public |
 | `T` (number of yes votes, found by trying `0..n`) and the result `PASSED` (`T ≥ 3`) or `REJECTED` | Server | Everyone | t accepted shares | Public |
+
+### Values that appear only in the attacks
+
+| Value | Who chooses it | Known by | When created | Public / secret |
+|---|---|---|---|---|
+| A1: Mallory's keys `x'` (toward the server), `y'` (toward M1) and `X' = x'P`, `Y' = y'P` | Mallory | `x'`, `y'`: Mallory; `X'`, `Y'`: everyone | Each proxied connection | `x'`, `y'` secret; `X'`, `Y'` public |
+| A1: Mallory's two session keys (one with M1, one with the server) | Mallory, by ECDH | Mallory and the program on that side | Each proxied connection | Secret |
+| A1: her handshake reply (real server certificate, her own `Y'`, empty `sig`) | Mallory | Everyone | Handshake message 2 | Public |
+| A5: cheating share `d_3·g` sent instead of `d_3` | M3 (`--cheat M3`) | M3 and server | Each opening | Secret, like any share |
+| A6: bad share `s_4 + 1 mod q` | Founder (`--cheat M4`) | M4, and the founder at setup | `founder --vault` | Secret |
+| A6: complaint (signed request `complaint`, empty body) | M4 | M4 and server | M4's failed share check | Public |
 
 ## 3. Message flows
 

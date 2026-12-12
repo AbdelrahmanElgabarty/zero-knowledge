@@ -1,10 +1,14 @@
-server   19:10:39  listening on port 5050
-server   19:10:44  M1: certificate OK (group 16003070-16006612-16007284-16008929)
-server   19:10:44  M1: sent server certificate, Y=048a05f2 sig=30440220
-server   19:10:44  M1: member signature OK: X=04d64adb Y=048a05f2
-server   19:10:44  M1: connected, secure channel up
-server   19:10:44  M1: register X_M=e5b42bb3 accepted
-server   19:10:44  M1: login (interactive): R=9113282e stored, challenge e=c7bc945a
-server   19:10:44  M1: login (interactive): R=9113282e e=c7bc945a z=27a47519 -> OK
-server   19:10:44  M1: request seq=1 op='spend' -> ACCEPTED, added to ledger
-server   19:10:44  connection 63510 ended
+server   17:06:10  created own P-256 key pair, public key hash 37d90f49 (private key stays in runtime\server; public key written to runtime\server\public_key.pem for the founder)
+server   17:06:16  listening on port 5050
+server   17:06:17  handshake REFUSED from 61358: first message is not {cert, X}: fields None
+server   17:06:17  connection 61358 ended
+server   17:06:17  M1: certificate OK (group 16003070-16006612-16007284-16008929) founder sig=1df70967
+server   17:06:17  M1: sent server certificate, Y=042a0fdc sig=c39faa17
+server   17:06:17  M1: member signature OK: X=0418b88c Y=042a0fdc sig=7edb66f0
+server   17:06:17  M1: connected, secure channel up
+server   17:06:17  M1: register X_M=e7366f15 accepted
+server   17:06:17  M1: login (interactive): R=f6c3cd0c stored, challenge e=796d5015
+server   17:06:17  M1: login (interactive): R=f6c3cd0c e=796d5015 z=2046fcc8 g^z = R*X^e: OK
+server   17:06:17  M1: request seq=1 op='spend' body={'amount': 50, 'reason': 'pizza'} sig=a49be35a -> signature OK, ACCEPTED, added to ledger
+server   17:06:17  M1: spending request from M1 -> opened vote number 2615650423
+server   17:06:17  connection 61359 ended
