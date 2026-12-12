@@ -1,12 +1,13 @@
-M1       19:10:44  connected to 127.0.0.1:5050
-M1       19:10:44  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=04d64adb
-M1       19:10:44  handshake: server certificate OK (group 16003070-16006612-16007284-16008929)
-M1       19:10:44  handshake: server signature OK: X=04d64adb Y=048a05f2 sig=30440220
-M1       19:10:44  handshake: sent our signature sig=30450221
-M1       19:10:44  channel: session keys derived, AES-256-GCM on
-M1       19:10:44  register M1: X_M=e5b42bb3 accepted
-M1       19:10:44  login (interactive): sending R=9113282e
-M1       19:10:44  login M1 (interactive): R=9113282e e=c7bc945a z=27a47519: OK
-M1       19:10:44  request M1 seq 1 spend {"amount": 50, "reason": "pizza"}: sending, sig=30460221
-M1       19:10:44  request M1 seq 1 spend: accepted by the server
-M1       19:10:44  connection closed
+M1       17:06:11  created own P-256 key pair, public key hash ffd3ccee (private key stays in runtime\M1; public key written to runtime\M1\public_key.pem for the founder)
+M1       17:06:17  connected to 127.0.0.1:5050
+M1       17:06:17  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=0418b88c
+M1       17:06:17  handshake: server certificate OK (group 16003070-16006612-16007284-16008929) founder sig=16a56e64
+M1       17:06:17  handshake: server signature OK: X=0418b88c Y=042a0fdc sig=c39faa17
+M1       17:06:17  handshake: sent our signature sig=7edb66f0
+M1       17:06:17  channel: session keys derived, AES-256-GCM on
+M1       17:06:17  register M1: X_M=e7366f15 accepted
+M1       17:06:17  login (interactive): sending R=f6c3cd0c
+M1       17:06:17  login M1 (interactive): R=f6c3cd0c e=796d5015 z=2046fcc8 g^z = R*X^e: OK
+M1       17:06:17  request M1 seq 1 spend {"amount": 50, "reason": "pizza"}: sending, sig=a49be35a
+M1       17:06:17  request M1 seq 1 spend: accepted by the server
+M1       17:06:17  connection closed

@@ -1,11 +1,12 @@
-M1       16:00:08  WEAK MODE: unsigned-handshake
-M1       16:00:08  connected to 127.0.0.1:6000
-M1       16:00:08  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=0419108f
-M1       16:00:08  handshake: server certificate OK (group 16003070-16006612-16007284-16008929)
-M1       16:00:08  handshake: Y=04adc885 accepted WITHOUT a server signature (weak)
-M1       16:00:08  handshake: sent our signature sig=(none)
-M1       16:00:08  channel: session keys derived, AES-256-GCM on
-M1       16:00:08  register M1: X_M=7f24fa5b accepted
-M1       16:00:08  login (interactive): sending R=2cf51c96
-M1       16:00:08  connection closed
-M1       16:00:08  server closed the connection
+M1       17:06:48  created own P-256 key pair, public key hash ea4d4b51 (private key stays in runtime\M1; public key written to runtime\M1\public_key.pem for the founder)
+M1       17:06:56  WEAK MODE: unsigned-handshake
+M1       17:06:56  connected to 127.0.0.1:6000
+M1       17:06:56  handshake: sent certificate (group 16003070-16006612-16007284-16008929) and X=045e9a8f
+M1       17:06:56  handshake: server certificate OK (group 16003070-16006612-16007284-16008929) founder sig=54d1612e
+M1       17:06:56  handshake: Y=04950127 accepted WITHOUT a server signature (weak)
+M1       17:06:56  handshake: sent our signature sig=(none)
+M1       17:06:56  channel: session keys derived, AES-256-GCM on
+M1       17:06:56  register M1: X_M=d2fd4330 accepted
+M1       17:06:56  login (interactive): sending R=2735ddba
+M1       17:06:56  connection closed
+M1       17:06:56  [WinError 10053] An established connection was aborted by the software in your host machine
