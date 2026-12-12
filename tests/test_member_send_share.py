@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from treasury import certificates, member
 from treasury.config import G, GROUP, P, Q
-from treasury.encoding import canonical_json, sha256, to_hex
+from treasury.encoding import canonical_json, to_hex
 
 from tests.test_server import Log
 from tests.test_server_opening import OpeningTestCase
@@ -129,7 +129,7 @@ class RefusedShareTests(SendShareTestCase):
         c1 = to_hex(pow(G, 12345, P)) if c1 is None else c1
         c2, data = to_hex(pow(G, 678, P)), b"vault bytes"
         sig = (key or self.founder).sign(
-            canonical_json(["vault", GROUP, c1, c2, sha256(data).hex()]),
+            canonical_json(["vault", GROUP, c1, c2, data.hex()]),
             ec.ECDSA(hashes.SHA256())).hex()
         return {"op": "vault", "c1": c1, "c2": c2, "file": data.hex(), "sig": sig}
 

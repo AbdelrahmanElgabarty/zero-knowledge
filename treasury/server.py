@@ -694,10 +694,8 @@ class Server:
                     else type(file_hex).__name__)
             return refused(f"{shown}: file={wire_short(file_hex)} ({size}) is not lowercase hex "
                            "of at least one whole byte")
-        file_hash = sha256(bytes.fromhex(file_hex)).hex()
-        shown += (f" file={file_hex[:8]} ({len(file_hex) // 2} bytes) "
-                  f"SHA-256={file_hash[:8]} sig={short_sig(sig)}")
-        transcript = ["vault", GROUP, c1_hex, c2_hex, file_hash]
+        shown += f" file={file_hex[:8]} ({len(file_hex) // 2} bytes) sig={short_sig(sig)}"
+        transcript = ["vault", GROUP, c1_hex, c2_hex, file_hex]
         if not (isinstance(sig, str) and LOWER_HEX.fullmatch(sig)
                 and signature_ok(self.identity.founder_public_key, transcript, sig)):
             return refused(f"{shown}: founder signature INVALID")
