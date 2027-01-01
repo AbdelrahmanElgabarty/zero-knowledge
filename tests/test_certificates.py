@@ -6,6 +6,7 @@ from unittest import mock
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from treasury import certificates as certs
+from treasury.config import DEFAULT_CERT_EXPIRES
 
 
 class CertificateTests(unittest.TestCase):
@@ -15,7 +16,7 @@ class CertificateTests(unittest.TestCase):
         self.member_pem = certs.public_key_to_pem(
             certs.generate_private_key().public_key())
 
-    def make(self, signer=None, name="M1", expires="2026-12-31", pem=None):
+    def make(self, signer=None, name="M1", expires=DEFAULT_CERT_EXPIRES, pem=None):
         return certs.create_certificate(
             signer or self.founder_key, name, pem or self.member_pem, expires).to_dict()
 
