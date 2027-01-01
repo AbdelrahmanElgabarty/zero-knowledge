@@ -1,4 +1,5 @@
 """Shared, non-secret project configuration."""
+from datetime import date, timedelta
 from pathlib import Path
 
 # GROUP = every member's student ID, sorted from smallest to largest,
@@ -50,8 +51,8 @@ p = P
 q = Q
 g = G
 
-# Certificates expire on this date unless founder.py is told otherwise.
-DEFAULT_CERT_EXPIRES = "2026-12-31"
+# Certificates expire one year from today unless founder.py is told otherwise.
+DEFAULT_CERT_EXPIRES = (date.today() + timedelta(days=365)).isoformat()
 
 
 def member_names(n: int) -> list[str]:
